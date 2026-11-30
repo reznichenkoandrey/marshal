@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { describeStatus, listLiveSessions, parseSessionFile } from "../desktop/claude-code/registry.ts";
-import { desktopSessionLink, findFocusTarget, parseProcessTable, terminalTabScript } from "../desktop/claude-code/focus.ts";
+import { desktopSessionLink, findFocusTarget, parseProcessTable, sessionsInFront, terminalTabScript } from "../desktop/claude-code/focus.ts";
+import type { ClaudeSession } from "../desktop/claude-code/registry.ts";
 
 // Shape copied from a real ~/.claude/sessions file written by Claude Code 2.1.317.
 const desktopSession = {
@@ -153,5 +154,42 @@ describe("desktopSessionLink", () => {
   it("has no link for other hosts or a desktop session without its id", () => {
     expect(desktopSessionLink({ entrypoint: "claude-vscode", hostSessionId: "local_6081acd0" })).toBeNull();
     expect(desktopSessionLink({ entrypoint: "claude-desktop" })).toBeNull();
+  });
+});
+
+describe("sessionsInFront", () => {
+  const live = (sessionId: string, name: string, desktop = true): ClaudeSession => ({
+    pid: 1,
+    sessionId,
+    name,
+    cwd: "/repo",
+    status: "waiting",
+    waitingFor: "permission prompt",
+    entrypoint: desktop ? "claude-desktop" : "cli",
+    ...(desktop ? { hostSessionId: `local_${sessionId}` } : {}),
+    socketPath: "/tmp/s.sock",
+    startedAt: 0,
+    statusUpdatedAt: null
+  });
+
+  it("matches a tile heading and the window title", () => {
+    const sessions = [live("a", "Аудит нічних метрик"), live("b", "Release notes")];
+    expect([...sessionsInFront(sessions, ["Аудит нічних метрик"])]).toEqual(["a"]);
+    expect([...sessionsInFront(sessions, ["Release notes - Claude"])]).toEqual(["b"]);
+    expect(sessionsInFront(sessions, ["Navigation", "Release"]).size).toBe(0);
+  });
+
+  it("never picks between two sessions with the same name", () => {
+    const sessions = [live("a", "Сортування задач"), live("b", "Сортування задач")];
+    expect(sessionsInFront(sessions, ["Сортування задач"]).size).toBe(0);
+  });
+
+  it("prefers the longest name the window title fits", () => {
+    const sessions = [live("a", "Fix"), live("b", "Fix - login")];
+    expect([...sessionsInFront(sessions, ["Fix - login - Claude"])]).toEqual(["b"]);
+  });
+
+  it("ignores sessions that are not in Claude desktop", () => {
+    expect(sessionsInFront([live("a", "Deploy", false)], ["Deploy"]).size).toBe(0);
   });
 });

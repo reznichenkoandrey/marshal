@@ -110,6 +110,23 @@ export function desktopSessionLink(session: Pick<ClaudeSession, "entrypoint" | "
   return `claude://code/continue?session=${encodeURIComponent(session.hostSessionId)}`;
 }
 
+/**
+ * Desktop sessions open in Claude's front window, from the titles focus-probe reads (#569):
+ * a tile heading is the title itself, the window's title is "<title> - …". The longest name
+ * that fits wins; a name two live sessions share is never a match, it can't tell them apart.
+ */
+export function sessionsInFront(live: readonly ClaudeSession[], titles: readonly string[]): Set<string> {
+  const desktop = live.filter((session) => desktopSessionLink(session) !== null && session.name !== "");
+  const found = new Set<string>();
+  for (const title of titles) {
+    const fits = desktop.filter((session) => title === session.name || title.startsWith(`${session.name} - `));
+    const longest = Math.max(0, ...fits.map((session) => session.name.length));
+    const best = fits.filter((session) => session.name.length === longest);
+    if (best.length === 1) found.add(best[0].sessionId);
+  }
+  return found;
+}
+
 // "tab" = the session's own terminal tab is in front; "session" = Claude
 // desktop was asked to show it, but nothing confirms its composer has focus;
 // "app" = only its host app is, showing whatever it had open. Only "tab" is

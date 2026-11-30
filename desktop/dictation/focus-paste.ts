@@ -54,6 +54,8 @@ export interface FocusProbeResult {
   frontmostApp: string;
   /** Bundle path of the frontmost app; unlike its name, not localized. */
   frontmostPath?: string;
+  /** Titles of the sessions open in Claude desktop's front window; only with `titles` (#569). */
+  titles?: string[];
 }
 
 const FALLBACK: FocusProbeResult = {
@@ -99,7 +101,8 @@ export function parseFocusProbe(stdout: string): FocusProbeResult {
       axError: typeof record.axError === "number" ? record.axError : -1,
       axTrusted: record.axTrusted === true,
       frontmostApp: typeof record.frontmostApp === "string" ? record.frontmostApp : "",
-      ...(typeof record.frontmostPath === "string" ? { frontmostPath: record.frontmostPath } : {})
+      ...(typeof record.frontmostPath === "string" ? { frontmostPath: record.frontmostPath } : {}),
+      ...(Array.isArray(record.titles) ? { titles: record.titles.filter((title): title is string => typeof title === "string") } : {})
     };
   } catch {
     return FALLBACK;
@@ -157,6 +160,8 @@ export interface ProbeOptions {
   timeoutMs?: number;
   /** Ask the frontmost app itself, building an Electron app's AX tree if needed (#394). */
   appLevel?: boolean;
+  /** Also read the titles of the sessions open in Claude desktop (#569). */
+  titles?: boolean;
 }
 
 /**
@@ -173,7 +178,8 @@ export function probeFocusedElement(options: ProbeOptions = {}): Promise<FocusPr
     let stdout = "";
     let child;
     try {
-      child = spawn(binPath, options.appLevel ? ["--app"] : [], { stdio: ["ignore", "pipe", "ignore"] });
+      const args = [...(options.appLevel ? ["--app"] : []), ...(options.titles ? ["--titles"] : [])];
+      child = spawn(binPath, args, { stdio: ["ignore", "pipe", "ignore"] });
     } catch {
       resolve(FALLBACK);
       return;
