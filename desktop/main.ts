@@ -43,7 +43,7 @@ import { DEFAULT_DICTATION_PROMPT, resolveWhisperAssetPaths } from "./dictation/
 import { isSharedWhisperServerRunning, stopSharedWhisperServer } from "./dictation/whisper-server.ts";
 import { defaultSessionsDir, describeStatus, listLiveSessions } from "./claude-code/registry.ts";
 import { parseRemoteHosts, remoteGroups, RemoteSessionList } from "./claude-code/remote-source.ts";
-import { focusSession } from "./claude-code/focus.ts";
+import { focusSession, sessionsInFront } from "./claude-code/focus.ts";
 import { usesHarbor } from "./claude-code/harbor.ts";
 import { openDesktopSession } from "./claude-code/desktop-session.ts";
 import { hostAppOf, replyRefusal, replyToSession } from "./claude-code/reply.ts";
@@ -3959,6 +3959,16 @@ function ownerAwayReason(): string | null {
   return null;
 }
 
+// The owner is at the Mac with this very session open in Claude: the prompt is on screen,
+// reading it aloud is noise (#569). Only desktop sessions can be told apart.
+async function sessionInFront(sessionId: string): Promise<boolean> {
+  if (powerMonitor.getSystemIdleTime() > PERMISSION_OWNER_IDLE_S) return false;
+  const live = listLiveSessions();
+  if (!live.some((session) => session.sessionId === sessionId && session.hostSessionId)) return false;
+  const focus = await probeFocusedElement({ titles: true, timeoutMs: 2_000 });
+  return sessionsInFront(live, focus.titles ?? []).has(sessionId);
+}
+
 // What Marshal said on its own, kept in a file: a restart must not erase "what did you ask?" (#553).
 function spokenLinesPath(): string {
   return path.join(app.getPath("userData"), "assistant", "spoken-lines.json");
@@ -4027,6 +4037,7 @@ async function queueVoiceTurn(
     if (late() || assistantInputs.asleep) return voiceLog("session prompt not asked: answered, too late or asleep", "");
     const away = ownerAwayReason();
     if (away) return voiceLog(`session prompt not asked: ${away}`, "");
+    if (await sessionInFront(sessionId)) return voiceLog("session prompt not asked: it is open in front of the owner", "");
     // Project first, then a title the owner recognises by ear (#544); a folder slug is never said.
     const name = listLiveSessions().find((session) => session.sessionId === sessionId)?.name ?? null;
     const asker = { project: projectOf(cwd), title: spokenSessionTitle(name, claudeHooks?.cachedDossier(sessionId, cwd) ?? null) };
@@ -4184,8 +4195,10 @@ function speakSessionEvent(event: SpokenSessionEvent): void {
     console.log(`[voice] closing question from ${asker.project}: ${JSON.stringify(event.question)}`);
     // The owner replied in the session: it is busy again.
     const asking = () => listLiveSessions().some((session) => session.sessionId === event.sessionId && session.status === "idle");
-    void speechService?.speak(text, { lang, key }).then(async (spoken) => {
-      if (!spoken.ok) return;
+    void (async () => {
+      if (await sessionInFront(event.sessionId)) return voiceLog("closing question not spoken: the session is open in front of the owner", undefined);
+      const spoken = await speechService?.speak(text, { lang, key });
+      if (!spoken?.ok) return;
       dropWhenAnswered(key, (live) => live.some((session) => session.sessionId === event.sessionId && session.status === "idle"));
       noteSpoken(text);
       // Marshal asked, so the answer needs no name: "так, зроби" went unheard (#553).
@@ -4193,7 +4206,7 @@ function speakSessionEvent(event: SpokenSessionEvent): void {
       if (skip) return voiceLog(`no mic for the closing question: ${skip}`, undefined);
       const answer = await listenAfterSpeech(() => !asking());
       if (answer) await answerClosingQuestion(event.sessionId, answer, asking);
-    });
+    })();
     return;
   }
   if (event.kind === "finished" && !asked && (event.name !== GENERAL_NAME || assistantInputs.asleep)) return;
@@ -4209,8 +4222,11 @@ function speakSessionEvent(event: SpokenSessionEvent): void {
     else void speechService?.speak(text, { key: `session:${event.name}` });
     return;
   }
-  waitingSignals.set(event.sessionId, { project: projectOf(event.cwd), confirmation: event.confirmation, message: event.message });
-  waitingFlush ??= setTimeout(flushWaitingSpeech, WAITING_COALESCE_MS);
+  void sessionInFront(event.sessionId).then((front) => {
+    if (front) return voiceLog("waiting line not spoken: the session is open in front of the owner", undefined);
+    waitingSignals.set(event.sessionId, { project: projectOf(event.cwd), confirmation: event.confirmation, message: event.message });
+    waitingFlush ??= setTimeout(flushWaitingSpeech, WAITING_COALESCE_MS);
+  });
 }
 
 // One sentence per burst of waiting events, by project (#385). The registry has the

@@ -128,8 +128,56 @@ func escape(_ value: String) -> String {
     return out
 }
 
+// Titles of the Claude Code sessions open in Claude desktop's front window (`--titles`, #569):
+// each chat tile has a "Session tools" toolbar whose heading is the session title, and the
+// web area's title starts with the focused one. Other apps report none.
+func openSessionTitles() -> [String] {
+    guard let front = NSWorkspace.shared.frontmostApplication,
+          front.bundleIdentifier == "com.anthropic.claudefordesktop" else { return [] }
+    let app = AXUIElementCreateApplication(front.processIdentifier)
+    AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    func children(_ element: AXUIElement) -> [AXUIElement] {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &ref) == .success else { return [] }
+        return (ref as? [AXUIElement]) ?? []
+    }
+    func text(_ element: AXUIElement) -> String {
+        let title = copyString(element, kAXTitleAttribute as String)
+        return title.isEmpty ? copyString(element, kAXDescriptionAttribute as String) : title
+    }
+    // A freshly enabled Electron tree fills in over a few hundred ms.
+    for _ in 0..<5 {
+        var windowRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &windowRef) == .success,
+              let windowRef = windowRef else { usleep(100_000); continue }
+        var titles: [String] = []
+        var budget = 8_000
+        func walk(_ element: AXUIElement, inToolbar: Bool) {
+            budget -= 1
+            guard budget > 0 else { return }
+            let role = copyString(element, kAXRoleAttribute as String)
+            if role == "AXWebArea" {
+                let title = text(element)
+                if !title.isEmpty { titles.append(title) }
+            }
+            if role == "AXHeading" && inToolbar {
+                let title = text(element)
+                if !title.isEmpty { titles.append(title) }
+            }
+            for child in children(element) { walk(child, inToolbar: inToolbar || role == "AXToolbar") }
+        }
+        walk(windowRef as! AXUIElement, inToolbar: false)
+        if !titles.isEmpty { return titles }
+        usleep(100_000)
+    }
+    return []
+}
+
 let result = probe()
-let json = "{\"isTextInput\":\(result.isTextInput ? "true" : "false")," +
+let titlesField = CommandLine.arguments.contains("--titles")
+    ? "\"titles\":[" + openSessionTitles().map { "\"\(escape($0))\"" }.joined(separator: ",") + "],"
+    : ""
+let json = "{\(titlesField)\"isTextInput\":\(result.isTextInput ? "true" : "false")," +
     "\"role\":\"\(escape(result.role))\"," +
     "\"subrole\":\"\(escape(result.subrole))\"," +
     "\"axError\":\(result.axError)," +

@@ -53,6 +53,11 @@ describe("parseFocusProbe", () => {
     });
   });
 
+  it("keeps only string session titles", () => {
+    const result = parseFocusProbe('{"titles":["Аудит","x",3],"isTextInput":false,"role":"","subrole":"","axError":0,"axTrusted":true,"frontmostApp":"Claude"}');
+    expect(result.titles).toEqual(["Аудит", "x"]);
+  });
+
   it("trims surrounding whitespace and newlines", () => {
     const result = parseFocusProbe(
       '   {"isTextInput":false,"role":"AXButton","subrole":"","axError":0,"axTrusted":true,"frontmostApp":"X"}\n'
