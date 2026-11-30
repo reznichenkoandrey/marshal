@@ -16,12 +16,13 @@ const session: ClaudeSession = {
   entrypoint: "cli", socketPath: "/tmp/f.sock", startedAt: 0, statusUpdatedAt: null
 };
 
-function deps(probes: FocusProbeResult[], shown: "tab" | "session" | "app" | null = "tab") {
+function deps(probes: FocusProbeResult[], shown: "tab" | "session" | "app" | null = "tab", rest: FocusProbeResult = focus({})) {
   const calls: string[] = [];
   const replyDeps: ReplyDeps = {
     hostApp: async () => TERMINAL,
     focusSession: async () => shown,
-    probe: async () => probes.shift() ?? focus({}),
+    probe: async () => probes.shift() ?? rest,
+    sleep: async () => {},
     writeClipboard: (text) => calls.push(`clipboard ${text}`),
     sendKey: async (key) => {
       calls.push(`key ${key}`);
@@ -50,10 +51,21 @@ describe("replyToSession", () => {
     expect(calls).toEqual(["clipboard так, архівуй", `activate ${TERMINAL}`, "key v", "key return", `activate ${SLACK}`]);
   });
 
-  it("leaves the words on the clipboard when the input field is not focused", async () => {
-    const { replyDeps, calls } = deps([focus({ frontmostApp: "Slack", frontmostPath: SLACK }), focus({ frontmostApp: "Slack", frontmostPath: SLACK })]);
-    expect(await replyToSession(session, "так", replyDeps)).toContain("on the clipboard");
+  it("leaves the words on the clipboard when the input field never gets focus", async () => {
+    const slack = focus({ frontmostApp: "Slack", frontmostPath: SLACK });
+    const { replyDeps, calls } = deps([slack], "tab", focus({ isTextInput: false, role: "AXGroup" }));
+    const result = await replyToSession(session, "так", replyDeps);
+    expect(result).toContain("on the clipboard");
+    expect(result).toContain("AXGroup in Термінал");
     expect(calls).toEqual(["clipboard так", `activate ${TERMINAL}`]);
+  });
+
+  it("waits for Claude desktop to focus the composer after the session opens (#567)", async () => {
+    const slack = focus({ frontmostApp: "Slack", frontmostPath: SLACK });
+    const notYet = focus({ isTextInput: false, role: "AXWebArea" });
+    const { replyDeps, calls } = deps([slack, notYet, notYet, notYet, focus({})], "session");
+    expect(await replyToSession(session, "давай третій варіант", replyDeps)).toBe("ok");
+    expect(calls).toEqual(["clipboard давай третій варіант", `activate ${TERMINAL}`, "key v", "key return", `activate ${SLACK}`]);
   });
 
   it("never types when only the host app came forward", async () => {
