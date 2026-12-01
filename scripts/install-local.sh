@@ -80,6 +80,12 @@ if [[ ! -d "$MOUNT_POINT/$APP_NAME" ]]; then
   exit 1
 fi
 
+# A bundle missing its transitive dependencies hangs on start (#571); keep the working install.
+if ! node "$ROOT_DIR/scripts/verify-bundle-deps.mjs" "$MOUNT_POINT/$APP_NAME/Contents/Resources/app.asar"; then
+  echo "[install] refusing to install this image; $INSTALLED is left as it was." >&2
+  exit 1
+fi
+
 if [[ -e "$INSTALLED" ]]; then
   echo "[install] removing the previous install…"
   rm -rf "$INSTALLED"
