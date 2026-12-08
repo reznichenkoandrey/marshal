@@ -147,6 +147,34 @@ export function wakeCommand(transcript: string): string | null {
   return transcript.trim().slice(match.index + match[0].length).trim();
 }
 
+export type WakeMode = "listen" | "speaking" | "busy";
+
+/**
+ * Dictation records or a command is transcribed: the mic hears a command already. Marshal
+ * speaks: only a stop phrase is wanted (#576). The sherpa helper pauses for both.
+ */
+export function wakeMode(inputs: { dictating: boolean; transcribing: boolean; speaking: boolean }): WakeMode {
+  if (inputs.dictating || inputs.transcribing) return "busy";
+  return inputs.speaking ? "speaking" : "listen";
+}
+
+const STOP_NAMES = new Set(["маршал", "маршале", "маршалл", "маршала", "marshal", "marshall", "гей", "агов", "слухай", "hey"]);
+const STOP_FILLER = new Set(["будь", "ласка", "вже", "please", "be", "ok", "окей"]);
+const STOP_WORDS = new Set(["стоп", "досить", "зупинись", "замовкни", "помовч", "тихо", "stop", "enough", "quiet"]);
+const STOP_MAX_WORDS = 4;
+
+/**
+ * Text heard while Marshal speaks (#576): "stop" for «Маршал, стоп» / "stop" alone, "maybe" while
+ * it can still become one («Маршал»), "no" for anything else, which is dropped.
+ */
+export function stopPhrase(text: string): "stop" | "maybe" | "no" {
+  const words = text.toLowerCase().replace(/[^\p{L}\s'’-]/gu, " ").split(/\s+/).filter(Boolean);
+  if (words.length > STOP_MAX_WORDS) return "no";
+  const rest = words.filter((word) => !STOP_NAMES.has(word) && !STOP_FILLER.has(word));
+  if (rest.length === 0) return "maybe";
+  return rest.length === 1 && STOP_WORDS.has(rest[0]) ? "stop" : "no";
+}
+
 /** The helper's `context` command: tab-separated words, no line breaks. */
 export function wakeContextLine(words: readonly string[]): string {
   const clean = [...new Set(words.map((word) => word.replace(/[\t\r\n]+/gu, " ").trim()).filter(Boolean))];
@@ -159,6 +187,8 @@ export type WakeListenerDeps = {
   allowed: () => Promise<boolean>;
   onCommand: (text: string) => void;
   onNameOnly: () => void;
+  /** A stop phrase while Marshal speaks (#576): cut the speech and forget the queue. */
+  onStop?: () => void;
   /** Drives the assistant state: hearing the command, then transcribing it. */
   onPhase: (phase: { dictating: boolean; transcribing: boolean }) => void;
   /**
@@ -181,7 +211,11 @@ export class WakeListener {
   private nameTail = false;
   // From the spot until the clip is handled; one candidate at a time.
   private capturing = false;
-  private busy = false;
+  private mode: WakeMode = "listen";
+  // A stop phrase is being checked; later partials of the same words are not a second stop.
+  private stopping = false;
+  // With the speaker check on: where the helper writes the stop phrase's audio.
+  private stopClip: string | null = null;
   private stopped = false;
   // apple engine: the held stretch's text and the last sign the owner is still talking (#433).
   private heldText = "";
@@ -234,7 +268,7 @@ export class WakeListener {
     });
     this.sentContext = "";
     this.sendContext();
-    if (this.busy) this.send("pause");
+    if (this.mode !== "listen") this.send(this.modeCommand());
   }
 
   stop(): void {
@@ -265,7 +299,7 @@ export class WakeListener {
    */
   listenForAnswer(ms: number): Promise<string | null> {
     this.answer?.(null);
-    if (DEBUG) console.log(`[wake] answer window ${ms} ms${this.busy ? ", helper paused (Marshal busy)" : ""}${this.capturing ? ", already capturing" : ""}${this.child ? "" : ", helper not running"}`);
+    if (DEBUG) console.log(`[wake] answer window ${ms} ms${this.mode !== "listen" ? `, Marshal ${this.mode}` : ""}${this.capturing ? ", already capturing" : ""}${this.child ? "" : ", helper not running"}`);
     this.listenForCommand(ms);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -293,15 +327,22 @@ export class WakeListener {
     if (this.capturing) this.answer = () => { this.answer = null; };
   }
 
-  /** Marshal speaks, dictation records or transcribes: the mic hears Marshal or a command already, not a wake phrase. */
-  setBusy(busy: boolean): void {
-    if (busy === this.busy) return;
-    this.busy = busy;
-    if (DEBUG) console.log(`[wake] ${busy ? "pause" : "resume"}${this.capturing ? " (after the capture)" : ""}`);
+  /** Dictation records or transcribes: the mic hears a command already. Marshal speaks: only a stop phrase counts. */
+  setMode(mode: WakeMode): void {
+    if (mode === this.mode) return;
+    this.mode = mode;
+    this.stopping = false;
+    if (DEBUG) console.log(`[wake] ${this.modeCommand()}${this.capturing ? " (after the capture)" : ""}`);
     // A capture under way is the owner talking to us; it finishes first.
-    if (!this.capturing) this.send(busy ? "pause" : "resume");
+    if (!this.capturing) this.send(this.modeCommand());
     // A repo cloned since the last command is expected from the next one on, without a restart.
-    if (!busy) this.sendContext();
+    if (mode === "listen") this.sendContext();
+  }
+
+  private modeCommand(): string {
+    if (this.mode === "listen") return "resume";
+    // Only speech-wake keeps listening while Marshal speaks, and only on a headset; the spotter pauses.
+    return this.mode === "speaking" && this.deps.engine === "apple" ? "speaking" : "pause";
   }
 
   private sendContext(): void {
@@ -331,6 +372,10 @@ export class WakeListener {
         }
         return;
       }
+      if (this.mode === "speaking") {
+        this.onSpeakingPartial(text);
+        return;
+      }
       // The apple helper's running text: the name at the start of a sentence holds the stretch open.
       const followUp = Date.now() < this.followUpUntil && text.trim() !== "";
       if (!followUp && wakeCommand(text) === null) return;
@@ -346,6 +391,12 @@ export class WakeListener {
     }
     if (line === "final" || line.startsWith("final ")) {
       const text = line.slice("final".length).trim();
+      if (this.stopClip !== null) {
+        const stopClip = this.stopClip;
+        this.stopClip = null;
+        void this.stopSpeech(stopClip);
+        return;
+      }
       const clip = this.clipPath;
       this.clipPath = null;
       if (this.capturing) void this.handleCandidate(async () => text, this.followUp, clip).finally(() => removeClip(clip));
@@ -380,6 +431,44 @@ export class WakeListener {
       return;
     }
     if (line.startsWith("error ")) console.warn(`[wake] ${line}`);
+    else if (DEBUG && line.startsWith("speaking ")) console.log(`[wake] ${line}`);
+  }
+
+  private onSpeakingPartial(text: string): void {
+    if (this.stopping) return;
+    const verdict = stopPhrase(text);
+    if (verdict === "maybe") return;
+    if (DEBUG) console.log(`[wake] while speaking ${JSON.stringify(text)} → ${verdict === "stop" ? "stop" : "dropped"}`);
+    if (verdict === "no") {
+      this.send("cancel");
+      return;
+    }
+    this.stopping = true;
+    if (!this.deps.speaker?.enabled()) {
+      this.send("cancel");
+      void this.stopSpeech(null);
+      return;
+    }
+    // The speaker check needs the stretch's audio: the helper writes it on end and answers with `final`.
+    this.stopClip = tempClip();
+    this.send(`hold ${this.stopClip}`);
+    this.send(`end ${this.stopClip}`);
+  }
+
+  private async stopSpeech(clip: string | null): Promise<void> {
+    try {
+      if (!(await this.deps.allowed())) {
+        if (DEBUG) console.log("[wake] stop dropped: open mic not allowed (call, recording, captions)");
+        return;
+      }
+      if (this.deps.speaker?.enabled() && !(await this.deps.speaker.verify(clip))) return;
+      this.deps.onStop?.();
+    } catch (err) {
+      console.warn("[wake] stop failed:", err instanceof Error ? err.message : String(err));
+    } finally {
+      removeClip(clip);
+      this.stopping = false;
+    }
   }
 
   /**
@@ -442,6 +531,6 @@ export class WakeListener {
     removeClip(this.clipPath);
     this.clipPath = null;
     this.deps.onPhase({ dictating: false, transcribing: false });
-    if (this.busy) this.send("pause");
+    if (this.mode !== "listen") this.send(this.modeCommand());
   }
 }

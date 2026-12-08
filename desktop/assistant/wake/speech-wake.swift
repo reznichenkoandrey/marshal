@@ -24,6 +24,9 @@
 //                      as a 16 kHz mono 16-bit WAV before `final` is printed.
 //   cancel             drop it, listen again
 //   pause | resume     ignore the mic (Marshal speaking, dictation) / listen again
+//   speaking           Marshal speaks (#576): keep listening on a Bluetooth headset, which has no
+//                      acoustic echo, so main can hear a stop phrase; pause on any other output.
+//                      Prints `speaking listen` or `speaking paused`.
 //   context <w>\t<w>…  words to expect (project names), from the next stretch on
 // EOF on stdin (main gone) stops the helper.
 //
@@ -297,12 +300,39 @@ final class Listener {
       stretch = nil
     case "resume":
       paused = false
+    case "speaking":
+      // Speakers feed Marshal's own voice back into the mic; voice processing fails on AirPods (#576).
+      if headsetOutput() {
+        paused = false
+        emit("speaking listen")
+      } else {
+        handle("pause")
+        emit("speaking paused")
+      }
     case "context":
       contextWords = (words.count == 2 ? words[1] : "").split(separator: "\t").map(String.init)
     default:
       break
     }
   }
+}
+
+/// Default input and output both Bluetooth: a headset, whose speaker is in the ear and does not reach the mic.
+func headsetOutput() -> Bool {
+  func device(_ selector: AudioObjectPropertySelector) -> AudioDeviceID {
+    var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var id = AudioDeviceID(0)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    return AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id) == noErr ? id : 0
+  }
+  func bluetooth(_ id: AudioDeviceID) -> Bool {
+    var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var transport = UInt32(0)
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    guard id != 0, AudioObjectGetPropertyData(id, &address, 0, nil, &size, &transport) == noErr else { return false }
+    return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+  }
+  return bluetooth(device(kAudioHardwarePropertyDefaultInputDevice)) && bluetooth(device(kAudioHardwarePropertyDefaultOutputDevice))
 }
 
 // MARK: - Entry

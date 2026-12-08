@@ -141,7 +141,7 @@ import {
 import { matchSleepCommand } from "./assistant/sleep.ts";
 import { commandLanguage, describeSessionStatus, matchLocalCommand, type LocalCommand } from "./assistant/local-command.ts";
 import { appendIdea, ideaBrief, ideaLine, matchIdeaCommand, resolveIdeasDir, type IdeaLang } from "./assistant/ideas.ts";
-import { installWake, isWakeReady, WakeListener, wakeEngine, type WakeEngine } from "./assistant/wake/wake-listener.ts";
+import { installWake, isWakeReady, WakeListener, wakeEngine, wakeMode, type WakeEngine } from "./assistant/wake/wake-listener.ts";
 import { checkSpeaker, enrolSpeaker, eraseProfile, installSpeaker, isSpeakerInstalled, loadProfile } from "./assistant/speaker/speaker-check.ts";
 import { MeetingLibrary } from "./meeting/meeting-library.ts";
 import { MeetingRecorder, type MeetingMode } from "./meeting/meeting-recorder.ts";
@@ -3316,7 +3316,7 @@ function toggleAssistantHome(): void {
 function setAssistantInputs(next: Partial<AssistantInputs>): void {
   assistantInputs = { ...assistantInputs, ...next };
   assistantHome?.update({ state: deriveAssistantState(assistantInputs) });
-  wakeListener?.setBusy(assistantInputs.dictating || assistantInputs.transcribing || assistantInputs.speaking);
+  wakeListener?.setMode(wakeMode(assistantInputs));
   updateAmbient();
 }
 
@@ -3549,6 +3549,8 @@ async function syncWakeListener(): Promise<void> {
     // «лог» came out as «лох» without a hint (live check 2026-11-26).
     context: () => ["Маршал", "лог", "читай лог", ...recallProjects().flatMap((project) => [project.name, pronounceForUkrainian(project.name)])],
     onCommand: (text) => handleVoiceCommand(text),
+    // «Маршал, стоп» while it speaks (#576): the answer and whatever waits after it are dropped.
+    onStop: () => speechService?.hush(),
     // Holos says a bare «Так?» as «Знак»; «Слухаю.» comes out clean (#433).
     onNameOnly: () => {
       const ack = uiLanguage() === "uk" ? "Слухаю." : "Listening.";

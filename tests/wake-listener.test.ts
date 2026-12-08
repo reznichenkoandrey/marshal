@@ -4,11 +4,40 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { wakeCommand, wakeContextLine, WakeListener } from "../desktop/assistant/wake/wake-listener.ts";
+import { stopPhrase, wakeCommand, wakeContextLine, WakeListener, wakeMode } from "../desktop/assistant/wake/wake-listener.ts";
 
 describe("wakeContextLine", () => {
   it("drops duplicates, blanks and line breaks", () => {
     expect(wakeContextLine(["Snoriq", " Снорік ", "", "Snoriq", "a\nb"])).toBe("context Snoriq\tСнорік\ta b");
+  });
+});
+
+describe("stopPhrase (#576)", () => {
+  it("stops on a stop word with or without the name", () => {
+    for (const text of ["Маршал, стоп.", "Маршал, досить", "stop", "Marshal, stop!", "Гей, Маршал, замовкни", "be quiet", "Стоп, будь ласка"]) {
+      expect(stopPhrase(text)).toBe("stop");
+    }
+  });
+
+  it("waits while only the name is heard", () => {
+    expect(stopPhrase("Маршал")).toBe("maybe");
+    expect(stopPhrase("")).toBe("maybe");
+  });
+
+  it("drops anything else heard while Marshal speaks", () => {
+    expect(stopPhrase("Маршал, відкрий перекладач")).toBe("no");
+    expect(stopPhrase("стоп машина")).toBe("no");
+    expect(stopPhrase("ну все, досить уже, стоп, стоп")).toBe("no");
+    expect(stopPhrase("сьогодні зустріч о третій")).toBe("no");
+  });
+});
+
+describe("wakeMode (#576)", () => {
+  it("pauses for a command, listens for a stop phrase while speaking", () => {
+    expect(wakeMode({ dictating: false, transcribing: false, speaking: false })).toBe("listen");
+    expect(wakeMode({ dictating: false, transcribing: false, speaking: true })).toBe("speaking");
+    expect(wakeMode({ dictating: true, transcribing: false, speaking: true })).toBe("busy");
+    expect(wakeMode({ dictating: false, transcribing: true, speaking: false })).toBe("busy");
   });
 });
 
@@ -345,5 +374,102 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     listener.stop();
     expect(answer).toBeNull();
   });
-});
 
+  it("apple engine: while Marshal speaks only a stop phrase stops it, other talk is dropped (#576)", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "marshal-wake-"));
+    const bin = path.join(dir, "fake-speech");
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+const log = [];
+console.log("ready");
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  log.push(line);
+  if (line === "speaking") {
+    console.log("speaking listen");
+    console.log("partial Маршал, відкрий перекладач");
+  }
+  // The stop phrase only comes after the dropped talk was cancelled.
+  if (line === "cancel" && log.filter((l) => l === "cancel").length === 1) {
+    console.log("partial Маршал");
+    console.log("partial Маршал, стоп");
+  }
+});
+`
+    );
+    chmodSync(bin, 0o755);
+    const heard: string[] = [];
+    let stops = 0;
+    await new Promise<void>((resolve, reject) => {
+      const listener = new WakeListener({
+        engine: "apple",
+        binPath: bin,
+        transcribe: async () => "",
+        allowed: async () => true,
+        onCommand: (text) => {
+          heard.push(text);
+          reject(new Error(`command while speaking: ${text}`));
+        },
+        onNameOnly: () => reject(new Error("name only")),
+        onStop: () => {
+          stops += 1;
+          setTimeout(() => {
+            listener.stop();
+            resolve();
+          }, 300);
+        },
+        onPhase: () => undefined
+      });
+      listener.start();
+      listener.setMode("speaking");
+      setTimeout(() => reject(new Error("no stop")), 5_000).unref();
+    });
+    expect(stops).toBe(1);
+    expect(heard).toEqual([]);
+  }, 10_000);
+
+  it("apple engine: with the speaker check on, the stop phrase's audio is verified first (#576)", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "marshal-wake-"));
+    const bin = path.join(dir, "fake-speech");
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+console.log("ready");
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  if (line === "speaking") console.log("partial Маршал, стоп");
+  if (line.startsWith("end ")) console.log("final Маршал, стоп");
+});
+`
+    );
+    chmodSync(bin, 0o755);
+    const clips: (string | null)[] = [];
+    const stopped = await new Promise<boolean>((resolve) => {
+      const listener = new WakeListener({
+        engine: "apple",
+        binPath: bin,
+        transcribe: async () => "",
+        allowed: async () => true,
+        speaker: {
+          enabled: () => true,
+          verify: async (clip) => {
+            clips.push(clip);
+            setTimeout(() => {
+              listener.stop();
+              resolve(false);
+            }, 300);
+            return false;
+          }
+        },
+        onCommand: () => undefined,
+        onNameOnly: () => undefined,
+        onStop: () => resolve(true),
+        onPhase: () => undefined
+      });
+      listener.start();
+      listener.setMode("speaking");
+    });
+    expect(stopped).toBe(false);
+    expect(clips).toHaveLength(1);
+    expect(clips[0]).toMatch(/marshal-wake-.*\.wav$/);
+  }, 10_000);
+});

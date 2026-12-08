@@ -239,6 +239,14 @@ export class SpeechService {
     this.cut(false);
   }
 
+  /** Stops the phrase being spoken and forgets the queue; voices stay warm, unlike `stop`. */
+  hush(): void {
+    if (DEBUG) console.log(`[speech] hushed${this.queue.size ? `, ${this.queue.size} queued dropped` : ""}`);
+    this.queue.clear();
+    this.cut(false);
+    if (!this.current) this.pump();
+  }
+
   /** Silence now and forget everything pending. */
   stop(): void {
     this.queue.clear();
