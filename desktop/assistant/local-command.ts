@@ -8,7 +8,8 @@ import { speakableProject } from "./waiting-speech.ts";
 export type LocalCommand =
   | { kind: "action"; action: string }
   | { kind: "status"; lang: "uk" | "en" }
-  | { kind: "presence"; lang: "uk" | "en" };
+  | { kind: "presence"; lang: "uk" | "en" }
+  | { kind: "undo"; lang: "uk" | "en" };
 
 const NAMES = new Set(["маршал", "маршале", "маршалл", "маршала", "marshal", "marshall", "hey", "гей", "агов", "слухай"]);
 const FILLER = new Set(["будь", "ласка", "please", "давай", "можеш", "мені", "зараз", "the", "a", "my", "me", "can", "you", "for"]);
@@ -32,14 +33,17 @@ const ACTIONS: ReadonlyArray<[action: string, phrases: readonly string[]]> = [
   ["join-meeting", ["підключи до зустрічі", "підключи мене до зустрічі", "join meeting", "join next meeting"]]
 ];
 const STATUS = ["що там по сесіях", "що по сесіях", "як там сесії", "хто працює", "що відбувається", "статус", "status", "session status", "what is going on", "who is working"];
+// The last reversible change of `general` (#574).
+const UNDO = ["скасуй", "скасуй це", "скасуй останнє", "скасуй останню дію", "відміни", "відміни останнє", "поверни як було", "undo", "undo that", "undo last action"];
 const PRESENCE = ["ти тут", "ти мене чуєш", "привіт", "are you there", "can you hear me", "hello", "hi"];
 
-type Hit = { kind: "action"; action: string } | "status" | "presence";
+type Hit = { kind: "action"; action: string } | "status" | "presence" | "undo";
 
 const LOOKUP = new Map<string, Hit>([
   ...ACTIONS.flatMap(([action, phrases]) => phrases.map((phrase): [string, Hit] => [key(phrase), { kind: "action", action }])),
   ...STATUS.map((phrase): [string, Hit] => [key(phrase), "status"]),
-  ...PRESENCE.map((phrase): [string, Hit] => [key(phrase), "presence"])
+  ...PRESENCE.map((phrase): [string, Hit] => [key(phrase), "presence"]),
+  ...UNDO.map((phrase): [string, Hit] => [key(phrase), "undo"])
 ]);
 
 function words(text: string): string[] {
@@ -62,7 +66,7 @@ export function matchLocalCommand(text: string): LocalCommand | null {
   if (all.length === 0 || all.length > MAX_WORDS) return null;
   const hit = LOOKUP.get(key(text));
   if (!hit) return null;
-  if (hit === "status" || hit === "presence") return { kind: hit, lang: commandLanguage(text) };
+  if (hit === "status" || hit === "presence" || hit === "undo") return { kind: hit, lang: commandLanguage(text) };
   return hit;
 }
 

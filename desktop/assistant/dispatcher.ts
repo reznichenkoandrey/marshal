@@ -18,6 +18,7 @@ import { harborCall, type HarborRequest, type HarborResponse } from "../claude-c
 import { desktopSessionLink } from "../claude-code/focus.ts";
 import { replyRefusal } from "../claude-code/reply.ts";
 import { ASK_DEADLINE_MS, DECLINED, actionLogLine, classifyAction, confirmQuestion, gateStep, generalSettings, isStrictYes, type GateContext, type GateMode } from "../computer-control/action-gate.ts";
+import { describeUndo, prepareUndo, pushUndo, undoLast, undoLogLine, type UndoEntry } from "../computer-control/undo-journal.ts";
 import { asarUnpacked } from "../utils/asar-paths.ts";
 import { AssistantCommandQueue } from "./command-queue.ts";
 import type { CommandRoute } from "./command-log.ts";
@@ -121,6 +122,10 @@ export type DispatcherSettings = {
   routingRoots: string[];
 };
 
+function trashedMessage(what: string): string {
+  return `Done: Marshal moved ${what} to the Trash instead of deleting it, and the owner can say "undo" to put it back. Do not run rm again. Say in one short sentence that it is in the Trash.`;
+}
+
 export type DispatcherDeps = {
   userDataDir: string;
   hookDir: () => string;
@@ -138,6 +143,8 @@ export type DispatcherDeps = {
   ask: (question: string) => Promise<string | null>;
   /** The language of a question the gate asks before a change (#460). Absent = English. */
   language?: () => "uk" | "en";
+  /** Where `rm` of `general` moves files (#574). Absent = ~/.Trash. */
+  trashDir?: string;
   /** Runs one of Marshal's own features; returns what was said about it. */
   runAction: (action: string) => Promise<string>;
   /** Shown in the home line only: the owner's own command, echoed. */
@@ -285,12 +292,30 @@ export class AssistantDispatcher implements AssistantRoutes {
     return answer;
   }
 
+  // Reversible changes of `general` this run, newest last (#574). Memory only: a restart forgets them.
+  private readonly undoJournal: UndoEntry[] = [];
+
+  /** "Маршал, скасуй": puts back the newest journaled change and says what it did. */
+  undoLastAction(lang: "uk" | "en"): string {
+    const result = undoLast(this.undoJournal);
+    this.logAction(undoLogLine(result, new Date()));
+    return describeUndo(result, lang);
+  }
+
   private async gateAction(body: string): Promise<string> {
     const result = classifyAction(body, this.gateContext());
     const step = gateStep(result, generalGateMode() === "ask" ? "ask" : "read");
     if (step.verdict !== "ask") {
       this.logAction(actionLogLine(body, result, new Date(), { allowed: step.verdict === "allow", answer: null }));
       return step.verdict === "allow" ? "allow" : step.message;
+    }
+    // A change that can be put back runs without a question; the journal keeps what undo needs.
+    const prepared = result.change ? prepareUndo(result.change, step.confirm, this.deps.trashDir ?? path.join(os.homedir(), ".Trash")) : null;
+    if (prepared) {
+      if (prepared.kind === "journal") pushUndo(this.undoJournal, prepared.entry);
+      this.logAction(actionLogLine(body, result, new Date(), { allowed: true, answer: null, journaled: prepared.kind === "journal" }));
+      // `rm` already went to the Trash: the call itself must not run.
+      return result.change?.op === "rm" ? trashedMessage(step.confirm.what) : "allow";
     }
     const answer = await this.askChange(confirmQuestion(step.confirm, this.deps.language?.() ?? "en"));
     const allowed = isStrictYes(answer);
