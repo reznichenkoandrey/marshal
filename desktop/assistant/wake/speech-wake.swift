@@ -24,6 +24,10 @@
 //                      as a 16 kHz mono 16-bit WAV before `final` is printed.
 //   cancel             drop it, listen again
 //   pause | resume     ignore the mic (Marshal speaking, dictation) / listen again
+//   speaking           Marshal speaks (#576): keep listening so main can hear a stop phrase. A
+//                      Bluetooth headset has no acoustic echo; on other outputs the mic switches to
+//                      Apple's voice processing, which removes Marshal's voice, until resume/pause.
+//                      Prints `speaking listen`, `speaking listen echo-cancelled` or `speaking paused`.
 //   context <w>\t<w>…  words to expect (project names), from the next stretch on
 // EOF on stdin (main gone) stops the helper.
 //
@@ -270,6 +274,13 @@ final class Listener {
     emit("partial \(text)")
   }
 
+  func dropAll() {
+    ring = []
+    closedPcm = []
+    stretch?.drop()
+    stretch = nil
+  }
+
   func handle(_ line: String) {
     let words = line.split(separator: " ", maxSplits: 1).map(String.init)
     let clipPath = words.count == 2 ? words[1] : nil
@@ -290,19 +301,50 @@ final class Listener {
       stretch?.drop()
       stretch = nil
     case "pause":
+      _ = DispatchQueue.main.sync { useQueueMic() }
       paused = true
-      ring = []
-      closedPcm = []
-      stretch?.drop()
-      stretch = nil
+      dropAll()
     case "resume":
+      // The echo-cancelled stretch may still hold Marshal's last words: it is not a command.
+      if DispatchQueue.main.sync(execute: { useQueueMic() }) { dropAll() }
       paused = false
+    case "speaking":
+      // Voice processing fails to start on AirPods (#576), and a headset needs none.
+      if headsetOutput() {
+        paused = false
+        emit("speaking listen")
+      } else if DispatchQueue.main.sync(execute: { useEchoCancelledMic() }) {
+        dropAll()
+        paused = false
+        emit("speaking listen echo-cancelled")
+      } else {
+        handle("pause")
+        emit("speaking paused")
+      }
     case "context":
       contextWords = (words.count == 2 ? words[1] : "").split(separator: "\t").map(String.init)
     default:
       break
     }
   }
+}
+
+/// Default input and output both Bluetooth: a headset, whose speaker is in the ear and does not reach the mic.
+func headsetOutput() -> Bool {
+  func device(_ selector: AudioObjectPropertySelector) -> AudioDeviceID {
+    var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var id = AudioDeviceID(0)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    return AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id) == noErr ? id : 0
+  }
+  func bluetooth(_ id: AudioDeviceID) -> Bool {
+    var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var transport = UInt32(0)
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    guard id != 0, AudioObjectGetPropertyData(id, &address, 0, nil, &size, &transport) == noErr else { return false }
+    return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+  }
+  return bluetooth(device(kAudioHardwarePropertyDefaultInputDevice)) && bluetooth(device(kAudioHardwarePropertyDefaultOutputDevice))
 }
 
 // MARK: - Entry
@@ -434,6 +476,7 @@ private func followInputChanges() {
 }
 
 private func restartMicrophone() {
+  // While the echo-cancelled mic runs there is no queue; leaving it opens one on the new default.
   guard let queue = audioQueue, let sink = audioSink else { return }
   AudioQueueStop(queue, true)
   AudioQueueDispose(queue, true)
@@ -441,11 +484,120 @@ private func restartMicrophone() {
   startMicrophone(sink.deliver)
 }
 
+// MARK: - Echo-cancelled mic (#576)
+
+// Raw VoiceProcessingIO: AVAudioEngine's voice processing failed to initialize (-10875) on the
+// built-in mic too. The unit removes what the default output plays, other processes' audio included
+// (afplay, say, pcm-player): on a test phrase from the MacBook speakers nothing of it was transcribed.
+// Its first audio comes ~0.9 s after start, so the start of a phrase cannot be stopped.
+final class EchoBox {
+  var unit: AudioUnit?
+  var pending: [Float] = []
+  let deliver: ([Float]) -> Void
+  init(_ deliver: @escaping ([Float]) -> Void) { self.deliver = deliver }
+}
+
+var echoBox: EchoBox?
+
+/// Main queue. Stops the AudioQueue and opens the voice-processing unit on the default devices.
+func useEchoCancelledMic() -> Bool {
+  if echoBox != nil { return true }
+  guard let queue = audioQueue, let sink = audioSink else { return false }
+  AudioQueueStop(queue, true)
+  AudioQueueDispose(queue, true)
+  audioQueue = nil
+  if startEchoUnit(sink.deliver) { return true }
+  emit("error voice processing did not start, pausing while Marshal speaks")
+  startMicrophone(sink.deliver)
+  return false
+}
+
+/// Main queue. Back to the plain AudioQueue; true when the echo-cancelled mic was running.
+func useQueueMic() -> Bool {
+  guard let box = echoBox, let unit = box.unit else { return false }
+  AudioOutputUnitStop(unit)
+  AudioUnitUninitialize(unit)
+  AudioComponentInstanceDispose(unit)
+  echoBox = nil
+  if let sink = audioSink { startMicrophone(sink.deliver) }
+  return true
+}
+
+private func startEchoUnit(_ deliver: @escaping ([Float]) -> Void) -> Bool {
+  var description = AudioComponentDescription(
+    componentType: kAudioUnitType_Output,
+    componentSubType: kAudioUnitSubType_VoiceProcessingIO,
+    componentManufacturer: kAudioUnitManufacturer_Apple,
+    componentFlags: 0,
+    componentFlagsMask: 0
+  )
+  guard let component = AudioComponentFindNext(nil, &description) else { return false }
+  var created: AudioUnit?
+  guard AudioComponentInstanceNew(component, &created) == noErr, let unit = created else { return false }
+  let box = EchoBox(deliver)
+  box.unit = unit
+  var enable: UInt32 = 1
+  var format = AudioStreamBasicDescription(
+    mSampleRate: Float64(sampleRate),
+    mFormatID: kAudioFormatLinearPCM,
+    mFormatFlags: kLinearPCMFormatFlagIsFloat | kLinearPCMFormatFlagIsPacked,
+    mBytesPerPacket: 4,
+    mFramesPerPacket: 1,
+    mBytesPerFrame: 4,
+    mChannelsPerFrame: 1,
+    mBitsPerChannel: 32,
+    mReserved: 0
+  )
+  let formatSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+  // Marshal's voice plays at full level: the unit ducks other audio by default.
+  var ducking = AUVoiceIOOtherAudioDuckingConfiguration(mEnableAdvancedDucking: false, mDuckingLevel: .min)
+  var input = AURenderCallbackStruct(inputProc: { refCon, flags, timeStamp, _, frames, _ in
+    let box = Unmanaged<EchoBox>.fromOpaque(refCon).takeUnretainedValue()
+    guard let unit = box.unit else { return noErr }
+    var samples = [Float](repeating: 0, count: Int(frames))
+    let status: OSStatus = samples.withUnsafeMutableBytes { raw in
+      var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 1, mDataByteSize: frames * 4, mData: raw.baseAddress))
+      return AudioUnitRender(unit, flags, timeStamp, 1, frames, &list)
+    }
+    guard status == noErr else { return status }
+    // The listener counts levels and quiet in 100 ms chunks, as the AudioQueue delivers them.
+    box.pending.append(contentsOf: samples)
+    while box.pending.count >= chunkSamples {
+      box.deliver(Array(box.pending.prefix(chunkSamples)))
+      box.pending.removeFirst(chunkSamples)
+    }
+    return noErr
+  }, inputProcRefCon: Unmanaged.passUnretained(box).toOpaque())
+  // The unit also drives the output; it plays silence.
+  var output = AURenderCallbackStruct(inputProc: { _, _, _, _, _, data in
+    if let data { for buffer in UnsafeMutableAudioBufferListPointer(data) { memset(buffer.mData, 0, Int(buffer.mDataByteSize)) } }
+    return noErr
+  }, inputProcRefCon: nil)
+  let steps: [() -> OSStatus] = [
+    { AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &enable, 4) },
+    { AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &format, formatSize) },
+    { AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &format, formatSize) },
+    { AudioUnitSetProperty(unit, kAUVoiceIOProperty_OtherAudioDuckingConfiguration, kAudioUnitScope_Global, 0, &ducking, UInt32(MemoryLayout<AUVoiceIOOtherAudioDuckingConfiguration>.size)) },
+    { AudioUnitSetProperty(unit, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 1, &input, UInt32(MemoryLayout<AURenderCallbackStruct>.size)) },
+    { AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &output, UInt32(MemoryLayout<AURenderCallbackStruct>.size)) },
+    { AudioUnitInitialize(unit) },
+    { AudioOutputUnitStart(unit) },
+  ]
+  for step in steps where step() != noErr {
+    AudioUnitUninitialize(unit)
+    AudioComponentInstanceDispose(unit)
+    return false
+  }
+  echoBox = box
+  return true
+}
+
 let signalSources = [SIGTERM, SIGINT].map { signalNumber -> DispatchSourceSignal in
   signal(signalNumber, SIG_IGN)
   let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
   source.setEventHandler {
     if let queue = audioQueue { AudioQueueStop(queue, true) }
+    if let unit = echoBox?.unit { AudioOutputUnitStop(unit) }
     exit(0)
   }
   source.resume()
