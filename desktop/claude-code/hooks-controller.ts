@@ -79,7 +79,9 @@ export class ClaudeHooksController {
     // Whose browser is this (#477): only the person may say a browser is on this Mac.
     private readonly confirmBrowser: ConfirmBrowser = async () => null,
     // Turns that answer a voice command are spoken from their own last paragraph (#508).
-    voiceAnswer: (sessionId: string, name: string) => boolean = () => false
+    voiceAnswer: (sessionId: string, name: string) => boolean = () => false,
+    // Only these sessions are spoken (#588); the rest stay silent notifications.
+    speakable: (cwd: string) => boolean = () => false
   ) {
     this.dossiers = new DossierKeeper({
       storePath: path.join(userDataDir, "claude-code", "dossiers.json"),
@@ -88,6 +90,7 @@ export class ClaudeHooksController {
     this.notifier = new SessionNotifier({
       notify: (title, body, onClick) => this.notify(title, body, onClick),
       speak,
+      speakable,
       voiceAnswer,
       onCall: callCheck,
       language: uiLanguage,

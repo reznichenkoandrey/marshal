@@ -418,7 +418,7 @@ async function bootstrap(): Promise<void> {
       initMeetingRecorder();
       initLiveCaptions();
       claudeHooks = new ClaudeHooksController(app.getPath("userData"), announceToAssistant, () => countWaitingSessions(), speakSessionEvent, answerPermissionByVoice, () => callMonitor.check(), confirmBrowserOnThisMac,
-        (sessionId, name) => name === GENERAL_NAME || (assistantDispatcher?.isAwaitingAnswer(sessionId) ?? false));
+        (sessionId, name) => name === GENERAL_NAME || (assistantDispatcher?.isAwaitingAnswer(sessionId) ?? false), sessionSpeakable);
       void claudeHooks.startIfInstalled();
       initCalendar();
       initTimedReminders();
@@ -3851,7 +3851,7 @@ async function answerLocally(text: string, command: LocalCommand): Promise<void>
     ? assistantDispatcher?.undoLastAction(command.lang) ?? (command.lang === "uk" ? "Нічого скасовувати." : "Nothing to undo.")
     : command.kind === "status"
     ? describeSessionStatus(listLiveSessions()
-      .filter((session) => !assistantDispatcher?.isDispatcher(session))
+      .filter((session) => !assistantDispatcher?.isDispatcher(session) && sessionSpeakable(session.cwd))
       .map((session) => ({ project: session.name === GENERAL_NAME ? GENERAL_NAME : projectOf(session.cwd), status: session.status, waitingFor: session.waitingFor })), command.lang)
     : command.lang === "uk" ? "Так, я тут. Що робимо?" : "Yes, I'm here. What are we doing?";
   log.route({ kind: "general", target: "marshal", outcome: "answered" });
@@ -4216,12 +4216,26 @@ function syncPlanRunner(before: boolean, now: boolean): void {
 // The question each idle session ended its turn with (#547): voice mode routes "так, мерджи" to it.
 const sessionQuestions = new Map<string, string>();
 
+// The voice is a cloud service under the owner's personal key (#588), so it says nothing of a session
+// outside the folders that may be read (#303); empty roots = no session. Marshal's own `general` is exempt.
+function sessionSpeakable(cwd: string): boolean {
+  const general = assistantDispatcher?.generalDir();
+  if (general && path.resolve(cwd) === path.resolve(general)) return true;
+  return isUnderRoots(cwd, parseRoutingRoots(loadSettings().claudeCodeRoutingRoots));
+}
+
 function speakSessionEvent(event: SpokenSessionEvent): void {
   assistantDispatcher?.noteSessionEvent(event.sessionId, event.kind);
   // A finished turn is spoken only when it answers a voice command; a waiting session blocks work, so always (#359).
   const asked = assistantDispatcher?.answersVoiceCommand(event.sessionId, event.kind === "finished") ?? false;
   if (asked && event.kind === "finished") assistantCommandLog().answered(event.name);
   if (event.kind === "finished") sessionQuestions.delete(event.sessionId);
+  if (event.outside) {
+    // The owner asked this session by voice: say that it answered, nothing of what it said.
+    if (asked && event.kind === "finished") void answerAloud(uiLanguage() === "uk" ? "Готово, відповідь у сесії." : "Done, the answer is in the session.");
+    else if (event.kind === "waiting") voiceLog("waiting line not spoken: outside the allowed folders", undefined);
+    return;
+  }
   if (event.kind === "finished" && !asked && event.name !== GENERAL_NAME && event.question !== null) {
     // A turn that ends with a question waits for the owner like a prompt does (#547); no microphone opens.
     if (event.question) sessionQuestions.set(event.sessionId, event.question);
@@ -4282,7 +4296,7 @@ function flushWaitingSpeech(): void {
   if (assistantInputs.asleep) return;
   const now = Date.now();
   const quiet = (sessionId: string) => now - (permissionAskedAt.get(sessionId) ?? 0) < PERMISSION_ASKED_QUIET_MS;
-  const waiting = listLiveSessions().filter((session) => session.status === "waiting");
+  const waiting = listLiveSessions().filter((session) => session.status === "waiting" && sessionSpeakable(session.cwd));
   for (const sessionId of lastWaitingSignal.keys()) {
     if (!waiting.some((session) => session.sessionId === sessionId)) lastWaitingSignal.delete(sessionId);
   }
