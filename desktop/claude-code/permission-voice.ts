@@ -44,21 +44,8 @@ function clip(text: string, maxWords: number): string {
   return words.length <= maxWords ? words.join(" ") : `${words.slice(0, maxWords).join(" ")}…`;
 }
 
-/** Who is asking, as the owner hears it away from the screen (#544). */
+/** Who is asking, as the owner hears it away from the screen (#544); `title` is a short label of the work (#589). */
 export type Asker = { project: string; title: string | null };
-
-/**
- * The session's name worth saying aloud: a human title (Claude desktop names
- * sessions in words), else the Feature line of its cached dossier, else none.
- * A slug like `cpap-ed` or `fix_auth_flow` is not said: by ear it is noise.
- */
-export function spokenSessionTitle(name: string | null, dossier: string | null): string | null {
-  if (name && /\s/.test(name.trim())) return clip(name, MAX_TITLE_WORDS);
-  const feature = /^Feature:\s*(.+)$/im.exec(dossier ?? "")?.[1] ?? "";
-  // Branches and paths are not words.
-  const words = feature.split(/\s+/).filter((word) => word && !/[/_\\]/.test(word));
-  return words.length > 0 ? clip(words.join(" "), MAX_TITLE_WORDS) : null;
-}
 
 function who(asker: Asker, lang: UiLanguage): string {
   const project = speakableProject(asker.project);

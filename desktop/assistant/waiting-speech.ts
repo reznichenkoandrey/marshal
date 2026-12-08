@@ -5,7 +5,7 @@
 
 import type { UiLanguage } from "../i18n/catalog.ts";
 
-/** `name` is a title worth saying (`spokenSessionTitle`), when known; spoken only for a lone question. */
+/** `name` is the session's short label (#589), when known; spoken only for a lone question. */
 export type WaitingSession = { project: string; question: boolean; name?: string };
 
 export type WaitingSignal = {

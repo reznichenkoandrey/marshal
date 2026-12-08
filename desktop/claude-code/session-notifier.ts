@@ -15,7 +15,7 @@ import { shouldHoldNotification } from "../presence/call-policy.ts";
  * `outside`: the session is outside the folders that may be spoken (#588); its text is blanked here.
  */
 export type SpokenSessionEvent =
-  /** `question`: the turn ends with a question to the owner (#547); "" = one too long to say. */
+  /** `question`: the turn ends with a question to the owner (#547). */
   | { kind: "finished"; sessionId: string; name: string; cwd: string; summary: string | null; question: string | null; outside?: true }
   | { kind: "waiting"; sessionId: string; name: string; cwd: string; message: string; confirmation: boolean; outside?: true };
 

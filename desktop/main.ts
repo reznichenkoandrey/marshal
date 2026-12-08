@@ -123,7 +123,6 @@ import {
   parsePermissionRequest,
   permissionHookOutput,
   questionHookOutput,
-  spokenSessionTitle,
   voiceQuestions,
   type Asker
 } from "./claude-code/permission-voice.ts";
@@ -141,6 +140,17 @@ import {
   writeLastGreeted
 } from "./assistant/greeting.ts";
 import { matchSleepCommand } from "./assistant/sleep.ts";
+import {
+  aloneInProject,
+  briefQuestion,
+  closingMicAllowed,
+  isRepeatQuestion,
+  labelSource,
+  NO_MISSES,
+  noteMicResult,
+  SessionLabels,
+  type AskedQuestion
+} from "./assistant/session-brief.ts";
 import { commandLanguage, describeSessionStatus, matchLocalCommand, type LocalCommand } from "./assistant/local-command.ts";
 import { appendIdea, ideaBrief, ideaLine, matchIdeaCommand, resolveIdeasDir, type IdeaLang } from "./assistant/ideas.ts";
 import { installWake, isWakeReady, WakeListener, wakeEngine, wakeMode, type WakeEngine } from "./assistant/wake/wake-listener.ts";
@@ -4076,9 +4086,8 @@ async function queueVoiceTurn(
     const away = ownerAwayReason();
     if (away) return voiceLog(`session prompt not asked: ${away}`, "");
     if (await sessionInFront(sessionId)) return voiceLog("session prompt not asked: it is open in front of the owner", "");
-    // Project first, then a title the owner recognises by ear (#544); a folder slug is never said.
-    const name = listLiveSessions().find((session) => session.sessionId === sessionId)?.name ?? null;
-    const asker = { project: projectOf(cwd), title: spokenSessionTitle(name, claudeHooks?.cachedDossier(sessionId, cwd) ?? null) };
+    // Project first, then a short label of the work (#544, #589); a title or a slug is never said.
+    const asker = await spokenAsker(sessionId, cwd);
     permissionAskedAt.set(sessionId, Date.now());
     let done = false;
     watchAnsweredOnScreen(
@@ -4215,6 +4224,31 @@ function syncPlanRunner(before: boolean, now: boolean): void {
 
 // The question each idle session ended its turn with (#547): voice mode routes "так, мерджи" to it.
 const sessionQuestions = new Map<string, string>();
+// Short prompts by ear (#589, #590): labels per session, what each session last asked aloud,
+// and closing questions nobody answered in a row.
+const sessionLabels = new SessionLabels((request) => completeOnce(request));
+const askedQuestions = new Map<string, AskedQuestion>();
+let closingMicStreak = NO_MISSES;
+
+/**
+ * Who asks, as the owner hears it: the project, plus a 2–5 word label of the work
+ * when another session of that project might be the one (#589). The label is read
+ * only from sessions in the allowed folders (#303); none means the project alone.
+ */
+async function spokenAsker(sessionId: string, cwd: string): Promise<Asker> {
+  const project = projectOf(cwd);
+  const live = listLiveSessions().map((session) => ({ sessionId: session.sessionId, project: projectOf(session.cwd), status: session.status }));
+  if (aloneInProject(sessionId, project, live)) return { project, title: null };
+  return { project, title: await sessionLabels.get(sessionId, labelSourceFor(sessionId, cwd), uiLanguage()) };
+}
+
+function labelSourceFor(sessionId: string, cwd: string): string | null {
+  if (!isUnderRoots(cwd, parseRoutingRoots(loadSettings().claudeCodeRoutingRoots))) return null;
+  const dossier = claudeHooks?.cachedDossier(sessionId, cwd) ?? null;
+  if (dossier) return labelSource(dossier, null);
+  const lastRequest = readRecentTurns({ sessionId, cwd })?.turns.filter((turn) => turn.role === "user").at(-1)?.text ?? null;
+  return labelSource(null, lastRequest);
+}
 
 // The voice is a cloud service under the owner's personal key (#588), so it says nothing of a session
 // outside the folders that may be read (#303); empty roots = no session. Marshal's own `general` is exempt.
@@ -4238,25 +4272,34 @@ function speakSessionEvent(event: SpokenSessionEvent): void {
   }
   if (event.kind === "finished" && !asked && event.name !== GENERAL_NAME && event.question !== null) {
     // A turn that ends with a question waits for the owner like a prompt does (#547); no microphone opens.
-    if (event.question) sessionQuestions.set(event.sessionId, event.question);
+    const question = event.question;
+    sessionQuestions.set(event.sessionId, question);
     if (assistantInputs.asleep) return;
     const lang = uiLanguage();
-    const asker: Asker = { project: projectOf(event.cwd), title: spokenSessionTitle(event.name, claudeHooks?.cachedDossier(event.sessionId, event.cwd) ?? null) };
     const key = `session:question:${event.sessionId}`;
-    const text = describeClosingQuestion(asker, event.question, lang);
-    console.log(`[voice] closing question from ${asker.project}: ${JSON.stringify(event.question)}`);
+    console.log(`[voice] closing question from ${projectOf(event.cwd)}: ${JSON.stringify(question)}`);
+    // The same question again within half an hour: the notification is enough (#590).
+    if (isRepeatQuestion(askedQuestions.get(event.sessionId), question, Date.now())) return voiceLog("closing question not spoken: asked aloud less than 30 min ago", undefined);
     // The owner replied in the session: it is busy again.
     const asking = () => listLiveSessions().some((session) => session.sessionId === event.sessionId && session.status === "idle");
     void (async () => {
       if (await sessionInFront(event.sessionId)) return voiceLog("closing question not spoken: the session is open in front of the owner", undefined);
+      // Label and short form in parallel, each waiting at most a second for the model.
+      const [asker, brief] = await Promise.all([spokenAsker(event.sessionId, event.cwd), briefQuestion(question, lang, (request) => completeOnce(request))]);
+      const text = describeClosingQuestion(asker, brief, lang);
       const spoken = await speechService?.speak(text, { lang, key });
       if (!spoken?.ok) return;
+      askedQuestions.set(event.sessionId, { question, at: Date.now() });
       dropWhenAnswered(key, (live) => live.some((session) => session.sessionId === event.sessionId && session.status === "idle"));
-      noteSpoken(text);
+      // "що саме?" needs the whole question, not the short one said aloud.
+      noteSpoken(brief === question ? text : `${text} (full question: ${question})`);
       // Marshal asked, so the answer needs no name: "так, зроби" went unheard (#553).
       const skip = ownerAwayReason();
       if (skip) return voiceLog(`no mic for the closing question: ${skip}`, undefined);
+      if (!closingMicAllowed(closingMicStreak, ownerTalkAt)) return voiceLog("no mic for the closing question: the last two went unanswered", undefined);
       const answer = await listenAfterSpeech(() => !asking());
+      // Answered on screen counts as answered; only a question still open is a miss.
+      closingMicStreak = noteMicResult(closingMicStreak, answer !== null || !asking(), Date.now(), ownerTalkAt);
       if (answer) await answerClosingQuestion(event.sessionId, answer, asking);
     })();
     return;
@@ -4267,11 +4310,12 @@ function speakSessionEvent(event: SpokenSessionEvent): void {
   const uk = uiLanguage() === "uk";
   if (event.kind === "finished") {
     const summary = event.summary ?? (uk ? "готово" : "finished");
-    // `general` answers the owner's own question: its name is noise. A slug is never said (#544).
-    const label = spokenSessionTitle(event.name, claudeHooks?.cachedDossier(event.sessionId, event.cwd) ?? null) ?? speakableProject(projectOf(event.cwd));
-    const text = event.name === GENERAL_NAME ? summary : `${label}: ${summary}`;
-    if (asked) void answerAloud(text, { key: `session:${event.name}` });
-    else void speechService?.speak(text, { key: `session:${event.name}` });
+    // `general` answers the owner's own question: its name is noise. A title or a slug is never said (#544, #589).
+    void (async () => {
+      const text = event.name === GENERAL_NAME ? summary : `${await finishedLabel(event.sessionId, event.cwd)}: ${summary}`;
+      if (asked) await answerAloud(text, { key: `session:${event.name}` });
+      else await speechService?.speak(text, { key: `session:${event.name}` });
+    })();
     return;
   }
   void sessionInFront(event.sessionId).then((front) => {
@@ -4279,6 +4323,11 @@ function speakSessionEvent(event: SpokenSessionEvent): void {
     waitingSignals.set(event.sessionId, { project: projectOf(event.cwd), confirmation: event.confirmation, message: event.message });
     waitingFlush ??= setTimeout(flushWaitingSpeech, WAITING_COALESCE_MS);
   });
+}
+
+async function finishedLabel(sessionId: string, cwd: string): Promise<string> {
+  const asker = await spokenAsker(sessionId, cwd);
+  return asker.title ?? speakableProject(asker.project);
 }
 
 // One sentence per burst of waiting events, by project (#385). The registry has the
@@ -4296,7 +4345,9 @@ function flushWaitingSpeech(): void {
   if (assistantInputs.asleep) return;
   const now = Date.now();
   const quiet = (sessionId: string) => now - (permissionAskedAt.get(sessionId) ?? 0) < PERMISSION_ASKED_QUIET_MS;
-  const waiting = listLiveSessions().filter((session) => session.status === "waiting" && sessionSpeakable(session.cwd));
+  const liveSessions = listLiveSessions();
+  const waiting = liveSessions.filter((session) => session.status === "waiting" && sessionSpeakable(session.cwd));
+  const live = liveSessions.map((session) => ({ sessionId: session.sessionId, project: projectOf(session.cwd), status: session.status }));
   for (const sessionId of lastWaitingSignal.keys()) {
     if (!waiting.some((session) => session.sessionId === sessionId)) lastWaitingSignal.delete(sessionId);
   }
@@ -4306,7 +4357,10 @@ function flushWaitingSpeech(): void {
     if (!waitingProjectsUnspoken.has(project) || quiet(session.sessionId)) continue;
     const signal = burst.get(session.sessionId) ?? lastWaitingSignal.get(session.sessionId);
     const question = isQuestionWait({ confirmation: signal?.confirmation ?? true, message: signal?.message ?? "", waitingFor: session.waitingFor });
-    const name = spokenSessionTitle(session.name, claudeHooks?.cachedDossier(session.sessionId, session.cwd) ?? null) ?? undefined;
+    // The phrase is not held for a model: the cached label, rebuilt in the background for next time (#589).
+    const alone = aloneInProject(session.sessionId, project, live);
+    if (!alone) void sessionLabels.get(session.sessionId, labelSourceFor(session.sessionId, session.cwd), uiLanguage());
+    const name = alone ? undefined : (sessionLabels.cached(session.sessionId) ?? undefined);
     sessions.set(session.sessionId, { project, question, name });
   }
   for (const [sessionId, signal] of burst) {
