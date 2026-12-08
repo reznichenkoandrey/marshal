@@ -50,9 +50,11 @@ import { hostAppOf, replyRefusal, replyToSession } from "./claude-code/reply.ts"
 import { ClaudeProcessPool } from "./translator/backends/claude-cli-backend.ts";
 import {
   AGENT_TURN_TIMEOUT_MS,
+  confirmWithin,
   CONVERSATION_SYSTEM_PROMPT,
   keepSpoken,
   VoiceConversation,
+  type ActionState,
   type SpokenLine,
   type TellResult
 } from "./assistant/conversation.ts";
@@ -3695,19 +3697,27 @@ function conversation(): VoiceConversation {
       // The deep link opened Claude with the brief in the composer, only Return was not pressed.
       return "no-return";
     },
-    runAction: assistantVoiceAction,
+    runAction: runVoiceFeature,
     tell: tellSession,
     // Only a name from the list the model was given: nothing else reaches `open`.
     openApp: async (name, media) => {
       const app = installedApps().get(name.toLowerCase());
-      if (!app) return false;
-      await execFileAsync("open", [app.path]);
-      if (media) {
-        // A running app is in front by now; give a launching one a moment to claim Now Playing.
-        await new Promise((resolve) => setTimeout(resolve, MEDIA_AFTER_OPEN_MS));
-        await assistantVoiceAction(media);
+      if (!app) return { state: "missing", media: null };
+      try {
+        await execFileAsync("open", [app.path]);
+      } catch (err) {
+        console.warn(`[conversation] open ${app.name} failed: ${err instanceof Error ? err.message : String(err)}`);
+        return { state: "failed", media: null };
       }
-      return true;
+      // `open` exits once LaunchServices took the request, not when the app runs (#573).
+      const running = await confirmWithin(() => appRunning(app.path), APP_LAUNCH_WAIT_MS);
+      let pressed: ActionState | null = null;
+      if (media) {
+        // Give the app a moment to claim Now Playing before the key.
+        await new Promise((resolve) => setTimeout(resolve, MEDIA_AFTER_OPEN_MS));
+        pressed = await pressMediaKey(media);
+      }
+      return { state: running ? "done" : "unverified", media: pressed };
     },
     peek: (name) => {
       const session = findConversationSession(name);
@@ -3719,8 +3729,12 @@ function conversation(): VoiceConversation {
     },
     open: async (name) => {
       const session = findConversationSession(name);
-      if (!session || session === "ambiguous") return false;
-      return (await focusSession(session.pid).catch(() => null)) !== null;
+      if (!session || session === "ambiguous") return "missing";
+      const shown = await focusSession(session.pid).catch(() => null);
+      if (shown === "tab") return "done";
+      // A deep link only asks Claude to show the session: its window title says whether it did.
+      if (shown === "session" && await confirmWithin(() => desktopSessionShown(session.sessionId), SESSION_SHOW_WAIT_MS, 500)) return "done";
+      return shown ? "unverified" : "failed";
     },
     speak: (text, lang) => {
       announceToAssistant(text);
@@ -3738,6 +3752,20 @@ function conversation(): VoiceConversation {
 
 const PEEK_CHARS = 4_000;
 const MEDIA_AFTER_OPEN_MS = 800;
+// Bounded waits for an action's effect (#573): long enough for a cold launch or a session to start a turn.
+const APP_LAUNCH_WAIT_MS = 3_000;
+const SESSION_SHOW_WAIT_MS = 2_000;
+const TELL_START_WAIT_MS = 2_000;
+
+async function appRunning(bundlePath: string): Promise<boolean> {
+  const { stdout } = await execFileAsync("lsappinfo", ["find", `bundlepath=${bundlePath}`]).catch(() => ({ stdout: "" }));
+  return stdout.trim() !== "";
+}
+
+async function desktopSessionShown(sessionId: string): Promise<boolean> {
+  const focus = await probeFocusedElement({ titles: true, timeoutMs: 2_000 });
+  return sessionsInFront(listLiveSessions(), focus.titles ?? []).has(sessionId);
+}
 const APP_DIRS = ["/Applications", path.join(os.homedir(), "Applications"), "/System/Applications"];
 
 // Installed apps by lower-cased name; read on each turn, a few directory listings.
@@ -3792,7 +3820,12 @@ async function tellSession(name: string, text: string, delivering: () => void): 
   }
   // The session's answer is what the owner waits to hear: its Stop hook speaks it.
   assistantDispatcher?.expectAnswer(session.sessionId);
-  return "ok";
+  // Return was pressed; a session that took the words leaves `idle` (#573).
+  const started = await confirmWithin(() => {
+    const live = listLiveSessions().find((each) => each.sessionId === session.sessionId);
+    return live !== undefined && live.status !== "idle";
+  }, TELL_START_WAIT_MS);
+  return started ? "done" : "unverified";
 }
 
 // No model turn for these (#506): the same actions and wording the dispatcher would reach.
@@ -4427,6 +4460,27 @@ function buildDeckByVoice(words: string): string {
 }
 
 async function assistantVoiceAction(action: string): Promise<string> {
+  return (await runVoiceFeature(action)).line;
+}
+
+// The media key goes to whatever owns Now Playing (YouTube in Chrome, Music, Spotify).
+// Marshal cannot see that owner, so a key that went out is never more than unverified (#573).
+async function pressMediaKey(verb: string): Promise<ActionState> {
+  try {
+    await sendKeystroke(verb === "play-pause" ? "play" : verb === "next-track" ? "next" : "previous");
+    return "unverified";
+  } catch (err) {
+    console.warn(`[assistant] media key ${verb} failed: ${err instanceof Error ? err.message : String(err)}`);
+    return "failed";
+  }
+}
+
+/**
+ * Runs a Marshal feature and says its fixed reply. `done`: Marshal's own
+ * window or state changed; `unverified`: the request left Marshal and nothing
+ * confirms it (another app, a delegated service); `failed`: it did not start (#573).
+ */
+async function runVoiceFeature(action: string): Promise<{ state: ActionState; line: string }> {
   const uk = uiLanguage() === "uk";
   const t = (ukText: string, enText: string) => (uk ? ukText : enText);
   // Every action but `hub-login` is a single word; that one carries the words
@@ -4437,14 +4491,15 @@ async function assistantVoiceAction(action: string): Promise<string> {
     dashboardWindow ??= new DashboardWindow(preloadPath, app.getPath("userData"));
     const said = await dashboardWindow.voice(verb, rest.join(" "), sayAsAssistant);
     sayAsAssistant(said);
-    return said;
+    return { state: "unverified", line: said };
   }
   if (verb && isWorkflowVerb(verb) && workflows) {
     const answer = await workflows.voice(verb, rest.join(" "));
     sayAsAssistant(answer);
-    return answer;
+    return { state: "unverified", line: answer };
   }
   let reply: string;
+  let state: ActionState = "done";
   switch (verb) {
     case "translator":
       runAssistantAction("translator");
@@ -4457,13 +4512,17 @@ async function assistantVoiceAction(action: string): Promise<string> {
     case "captions": {
       const wasOn = captionsService?.isRunning() ?? false;
       await toggleLiveCaptions();
-      reply = wasOn ? t("Субтитри вимкнено.", "Captions are off.") : t("Субтитри увімкнено.", "Captions are on.");
+      const isOn = captionsService?.isRunning() ?? false;
+      if (isOn === wasOn) state = "failed";
+      reply = isOn === wasOn ? t("Субтитри не перемкнулись.", "Captions did not switch.")
+        : wasOn ? t("Субтитри вимкнено.", "Captions are off.") : t("Субтитри увімкнено.", "Captions are on.");
       break;
     }
     case "record-call":
     case "record-screen": {
       const wasOn = isMeetingRecording;
       await toggleMeetingRecording(action === "record-screen" ? "screen" : "audio");
+      if (!wasOn && !isMeetingRecording) state = "failed";
       reply = wasOn ? t("Запис зупинено.", "Recording stopped.")
         : isMeetingRecording ? t("Записую.", "Recording.")
         : t("Запис не стартував.", "The recording did not start.");
@@ -4478,6 +4537,8 @@ async function assistantVoiceAction(action: string): Promise<string> {
       reply = t("Виділи область.", "Select an area.");
       break;
     case "deck":
+      // Built in the background; the result is announced when it is ready.
+      state = "unverified";
       reply = buildDeckByVoice(rest.join(" "));
       break;
     case "decks":
@@ -4489,6 +4550,7 @@ async function assistantVoiceAction(action: string): Promise<string> {
       reply = t("Відкрив налаштування.", "Settings are open.");
       break;
     case "hub":
+      state = "unverified";
       reply = await openSmartHub();
       break;
     case "board": {
@@ -4510,23 +4572,19 @@ async function assistantVoiceAction(action: string): Promise<string> {
       reply = t("Закрив дошку.", "The board is closed.");
       break;
     case "hub-login":
+      state = "unverified";
       reply = await loginBrowserProfile(rest.join(" "));
       break;
     case "skip":
       speechService?.skip();
-      return "ok";
+      return { state: "done", line: "ok" };
     case "play-pause":
     case "next-track":
     case "previous-track":
-      // The media key goes to whatever owns Now Playing (YouTube in Chrome, Music, Spotify):
-      // the sound itself is the answer, so a working key says nothing (#541).
-      try {
-        await sendKeystroke(verb === "play-pause" ? "play" : verb === "next-track" ? "next" : "previous");
-        return "ok";
-      } catch (err) {
-        console.warn(`[assistant] media key ${verb} failed: ${err instanceof Error ? err.message : String(err)}`);
-        reply = t("Не вдалося натиснути медіаклавішу.", "Could not press the media key.");
-      }
+      // The sound itself is the answer, so a key that went out says nothing (#541).
+      state = await pressMediaKey(verb);
+      if (state !== "failed") return { state, line: "ok" };
+      reply = t("Не вдалося натиснути медіаклавішу.", "Could not press the media key.");
       break;
     case "next-meeting": {
       const meeting = calendarService?.nextMeeting() ?? null;
@@ -4541,22 +4599,25 @@ async function assistantVoiceAction(action: string): Promise<string> {
       if (meeting?.link) {
         // classifyMeetingUrl lets only https links to known meeting hosts through.
         void shell.openExternal(meeting.link.url);
+        state = "unverified";
         reply = t(`Підключаю до «${meeting.title}».`, `Joining "${meeting.title}".`);
       } else {
+        state = "failed";
         reply = t("Немає зустрічі з посиланням.", "No meeting with a link.");
       }
       break;
     }
     case "plan":
+      state = planRunner ? "unverified" : "failed";
       reply = planRunner
         ? planCommand(planRunner, action.trim().slice("plan".length), uiLanguage(), (file) => void shell.openPath(file))
         : t("Plan runner недоступний.", "The plan runner is not available.");
       break;
     default:
-      return `Unknown action "${action}". Known: plan, translator, translator-close, captions, record-call, record-screen, recordings, capture, settings, hub, hub-login, board, brainstorm, board-close, skip, play-pause, next-track, previous-track, next-meeting, join-meeting, workflows, workflow-add, workflow-run, workflow-stop, workflow-start.`;
+      return { state: "failed", line: `Unknown action "${action}". Known: plan, translator, translator-close, captions, record-call, record-screen, recordings, capture, settings, hub, hub-login, board, brainstorm, board-close, skip, play-pause, next-track, previous-track, next-meeting, join-meeting, workflows, workflow-add, workflow-run, workflow-stop, workflow-start.` };
   }
   sayAsAssistant(reply);
-  return reply;
+  return { state, line: reply };
 }
 
 function refreshAssistantSessions(): void {

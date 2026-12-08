@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   buildConversationPrompt,
+  confirmWithin,
   conversationLine,
   ConversationHistory,
   HISTORY_TTL_MS,
@@ -9,6 +10,7 @@ import {
   parseConversationReply,
   SPOKEN_TTL_MS,
   VoiceConversation,
+  type AppResult,
   type ConversationDeps,
   type ConversationFacts
 } from "../desktop/assistant/conversation.ts";
@@ -124,14 +126,14 @@ function harness(overrides: Partial<ConversationDeps> = {}) {
   const deps: ConversationDeps = {
     ask: vi.fn(async () => '{"say": "Так, я тут."}'),
     facts: () => facts,
-    runAction: vi.fn(async () => "Відкрив перекладач."),
+    runAction: vi.fn(async () => ({ state: "done" as const, line: "Відкрив перекладач." })),
     tell: vi.fn(async (_session: string, _text: string, delivering: () => void) => {
       delivering();
-      return "ok" as const;
+      return "done" as const;
     }),
-    open: vi.fn(async () => true),
+    open: vi.fn(async () => "done" as const),
     peek: vi.fn(() => "Owner: зроби список покупок\nClaude: Список покупок готовий, PR змерджено." as string),
-    openApp: vi.fn(async () => true),
+    openApp: vi.fn(async (): Promise<AppResult> => ({ state: "done", media: null })),
     speak: (text) => spoken.push(text),
     recall: vi.fn(async () => "Project Snoriq, last 3 days\n- 2026-11-23 \"NightNormalizer\" · PR #77 (open)" as string | null),
     listen: vi.fn(async () => "так" as string | null),
@@ -187,6 +189,17 @@ describe("VoiceConversation", () => {
     expect(sent.deps.tell).toHaveBeenCalledWith("marshal", "запусти тести", expect.any(Function));
     expect(sent.spoken).toEqual(["Передаю marshal.", "Готово."]);
 
+    // Return was pressed, but the session never left idle: not "Готово" (#573).
+    const unseen = harness({
+      ask: async () => reply,
+      tell: async (_session, _text, delivering) => {
+        delivering();
+        return "unverified";
+      }
+    });
+    await unseen.conversation.handle("скажи marshal запустити тести", "uk");
+    expect(unseen.spoken).toEqual(["Передаю marshal.", "Надіслав у marshal, але не бачу, що сесія почала."]);
+
     const busy = harness({ ask: async () => reply, tell: async () => "busy" });
     await busy.conversation.handle("скажи marshal запустити тести", "uk");
     expect(busy.spoken).toEqual(["marshal зараз працює, скажи пізніше."]);
@@ -231,11 +244,73 @@ describe("VoiceConversation", () => {
     const opened = harness({ ask: async () => reply });
     await opened.conversation.handle("відкрий байбіт бота", "uk");
     expect(opened.deps.openApp).toHaveBeenCalledWith("Bybit Bot", null);
-    expect(opened.spoken).toEqual(["Відкриваю Bybit Bot."]);
+    expect(opened.spoken).toEqual(["Відкрив Bybit Bot."]);
 
-    const missing = harness({ ask: async () => reply, openApp: async () => false });
+    const missing = harness({ ask: async () => reply, openApp: async () => ({ state: "missing", media: null }) });
     await missing.conversation.handle("відкрий байбіт бота", "uk");
     expect(missing.spoken).toEqual(["Не знайшов застосунок Bybit Bot."]);
+  });
+
+  it("says an app is open only once it runs, and why it is not (#573)", async () => {
+    const reply = '{"say": "Готово, відкрив.", "action": {"type": "open_app", "app": "Bybit Bot"}}';
+    const said = async (result: AppResult | Error, lang: "uk" | "en" = "uk") => {
+      const run = harness({ ask: async () => reply, openApp: async () => (result instanceof Error ? Promise.reject(result) : result) });
+      await run.conversation.handle(lang === "uk" ? "відкрий байбіт бота" : "open bybit bot", lang);
+      return run.spoken;
+    };
+    // The model's own "Готово" is never what the owner hears.
+    expect(await said({ state: "done", media: null })).toEqual(["Відкрив Bybit Bot."]);
+    expect(await said({ state: "unverified", media: null })).toEqual(["Відкриваю Bybit Bot, але ще не бачу його запущеним."]);
+    expect(await said({ state: "failed", media: null })).toEqual(["Не вдалося відкрити Bybit Bot."]);
+    expect(await said(new Error("open exited 1"))).toEqual(["Не вдалося відкрити Bybit Bot."]);
+    expect(await said({ state: "unverified", media: null }, "en")).toEqual(["Opening Bybit Bot, but I don't see it running yet."]);
+  });
+
+  it("never reports a media key after an app as working: Now Playing is not visible (#573)", async () => {
+    const reply = '{"say": "Готово.", "action": {"type": "open_app", "app": "YouTube", "media": "play-pause"}}';
+    const said = async (result: AppResult) => {
+      const run = harness({ ask: async () => reply, openApp: async () => result });
+      await run.conversation.handle("відкрий ютуб і зніми з паузи", "uk");
+      return run.spoken;
+    };
+    expect(await said({ state: "done", media: "unverified" })).toEqual(["Відкрив YouTube. Натиснув медіаклавішу, але не бачу, що грає."]);
+    expect(await said({ state: "unverified", media: "failed" })).toEqual(["Відкриваю YouTube, але ще не бачу його запущеним. Медіаклавіша не натиснулась."]);
+  });
+
+  it("opens a session and says whether it is on screen (#573)", async () => {
+    const reply = '{"say": "Відкрив.", "action": {"type": "open_session", "session": "marshal"}}';
+    const said = async (result: "done" | "unverified" | "failed" | "missing") => {
+      const run = harness({ ask: async () => reply, open: async () => result });
+      await run.conversation.handle("відкрий сесію marshal", "uk");
+      return run.spoken;
+    };
+    expect(await said("done")).toEqual(["Відкрив marshal."]);
+    expect(await said("unverified")).toEqual(["Відкриваю marshal, але не бачу її на екрані."]);
+    expect(await said("failed")).toEqual(["Не вдалося відкрити marshal."]);
+    expect(await said("missing")).toEqual(["Не бачу сесії marshal."]);
+  });
+
+  it("reports a feature's state: a failed one is logged as failed (#573)", async () => {
+    const reply = '{"say": "Готово.", "action": {"type": "feature", "name": "captions"}}';
+    const route = vi.fn();
+    const failed = harness({
+      ask: async () => reply,
+      runAction: async () => ({ state: "failed", line: "Субтитри не перемкнулись." }),
+      commands: { add: vi.fn(), route }
+    });
+    await failed.conversation.handle("увімкни субтитри", "uk");
+    // The feature speaks its own line; the model's "Готово" is not said on top.
+    expect(failed.spoken).toEqual([]);
+    expect(route).toHaveBeenCalledWith({ kind: "feature", target: "captions", outcome: "failed" });
+
+    const pressed = harness({
+      ask: async () => '{"say": "Готово.", "action": {"type": "feature", "name": "play-pause"}}',
+      runAction: async () => ({ state: "unverified", line: "ok" }),
+      commands: { add: vi.fn(), route }
+    });
+    await pressed.conversation.handle("пауза", "uk");
+    expect(pressed.spoken).toEqual([]);
+    expect(route).toHaveBeenLastCalledWith({ kind: "feature", target: "play-pause", outcome: "answered" });
   });
 
   it("opens an app and presses a media key after it; an unknown key is dropped (#541)", async () => {
@@ -330,5 +405,20 @@ describe("a session's closing question in the prompt (#547)", () => {
   it("shows what an idle session asked the owner", () => {
     const sessions = [{ name: "Snoriq MCP", project: "Snoriq", status: "idle", waitingFor: null, question: "Мерджити номер 1996?" }];
     expect(buildConversationPrompt("так, мерджи", { ...facts, sessions }, [])).toContain('- Snoriq MCP | Snoriq | idle, asked the owner: "Мерджити номер 1996?"');
+  });
+});
+
+describe("confirmWithin (#573)", () => {
+  it("stops at the first check that holds and gives up after the timeout", async () => {
+    const sleep = vi.fn(async () => undefined);
+    let calls = 0;
+    expect(await confirmWithin(() => ++calls === 3, 1_000, 250, sleep)).toBe(true);
+    expect(calls).toBe(3);
+    expect(sleep).toHaveBeenCalledTimes(2);
+
+    const never = vi.fn(async () => false);
+    expect(await confirmWithin(never, 1_000, 250, async () => undefined)).toBe(false);
+    // Now, then after each of four 250 ms steps.
+    expect(never).toHaveBeenCalledTimes(5);
   });
 });

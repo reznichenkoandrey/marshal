@@ -75,6 +75,7 @@ export const CONVERSATION_SYSTEM_PROMPT = [
   "Opening a program on this Mac is open_app with its exact name from Installed apps, even when a session has a similar name. Not in the list = say it is not installed.",
   "Pause, resume, next or previous in a player: the media feature; it works on what is playing now, the app need not be in front. Open an app and resume or pause in it: open_app with media.",
   "play-pause is one toggle key: Marshal cannot see whether something is playing, so say what you pressed, not what will happen.",
+  "For feature, open_app and open_session your say is not spoken: Marshal says what it checked happened.",
   "Sessions are Claude Code sessions working on the owner's projects; open_session only when the owner asks for a session.",
   "- In say, call a session by its name only when the name is words. A name without spaces (session_ab12, cpap-ed, an id) is never read out: say \"сесія в <project>\" instead. The action fields still take the exact name.",
   "- A question about how sessions are doing: answer from the list only (working, idle, waiting for an answer or a permission).",
@@ -270,9 +271,20 @@ export class ConversationHistory {
   }
 }
 
-export type TellResult = "ok" | "missing" | "ambiguous" | "busy" | "dialog" | "failed";
+/**
+ * What an action did (#573). `done`: the effect was checked. `unverified`: the
+ * request went through but the effect was not seen, so it is never spoken as
+ * success. `failed`: it did not happen. The spoken line is picked from this in
+ * code, never written by the model.
+ */
+export type ActionState = "done" | "unverified" | "failed";
+/** `done`: typed, sent, and the session started working; `unverified`: sent, but it still looks idle. */
+export type TellResult = "done" | "unverified" | "missing" | "ambiguous" | "busy" | "dialog" | "failed";
+/** `media`: the state of the key pressed after the app opened; null when none was asked for. */
+export type AppResult = { state: ActionState | "missing"; media: ActionState | null };
 type Line = "done" | "unreadable" | "unheard" | "unclear" | "timeout" | "failed" | "missing" | "ambiguous" | "busy" | "dialog" | "delivery" | "noApp"
-  | "noAnswer" | "notOpened" | "opened" | "openedNoReturn" | "noProject";
+  | "noAnswer" | "notOpened" | "opened" | "openedNoReturn" | "noProject" | "tellUnverified" | "appDone" | "appUnverified" | "appFailed"
+  | "mediaUnverified" | "mediaFailed" | "sessionDone" | "sessionUnverified" | "sessionFailed";
 
 const LINES: Record<ConversationLang, Record<Line, string>> = {
   uk: {
@@ -293,7 +305,16 @@ const LINES: Record<ConversationLang, Record<Line, string>> = {
     notOpened: "Добре, не відкриваю.",
     opened: "Відкрив сесію в {name}.",
     openedNoReturn: "Сесія в {name} відкрита, натисни Enter у Claude.",
-    noProject: "Не можу читати проєкт {name}: його теки немає серед дозволених у Settings, Claude Code."
+    noProject: "Не можу читати проєкт {name}: його теки немає серед дозволених у Settings, Claude Code.",
+    tellUnverified: "Надіслав у {name}, але не бачу, що сесія почала.",
+    appDone: "Відкрив {name}.",
+    appUnverified: "Відкриваю {name}, але ще не бачу його запущеним.",
+    appFailed: "Не вдалося відкрити {name}.",
+    mediaUnverified: "Натиснув медіаклавішу, але не бачу, що грає.",
+    mediaFailed: "Медіаклавіша не натиснулась.",
+    sessionDone: "Відкрив {name}.",
+    sessionUnverified: "Відкриваю {name}, але не бачу її на екрані.",
+    sessionFailed: "Не вдалося відкрити {name}."
   },
   en: {
     done: "Done.",
@@ -312,7 +333,16 @@ const LINES: Record<ConversationLang, Record<Line, string>> = {
     notOpened: "Okay, I won't open it.",
     opened: "Opened a session in {name}.",
     openedNoReturn: "The session in {name} is open, press Return in Claude.",
-    noProject: "I can't read the project {name}: its folder is not allowed in Settings, Claude Code."
+    noProject: "I can't read the project {name}: its folder is not allowed in Settings, Claude Code.",
+    tellUnverified: "Sent it to {name}, but I don't see the session starting.",
+    appDone: "{name} is open.",
+    appUnverified: "Opening {name}, but I don't see it running yet.",
+    appFailed: "Couldn't open {name}.",
+    mediaUnverified: "Pressed the media key, but I can't see what's playing.",
+    mediaFailed: "The media key didn't go through.",
+    sessionDone: "Opened {name}.",
+    sessionUnverified: "Opening {name}, but I don't see it on screen.",
+    sessionFailed: "Couldn't open {name}."
   }
 };
 
@@ -324,16 +354,15 @@ export function conversationLine(line: Line, lang: ConversationLang, name = ""):
 export type ConversationDeps = {
   ask: (prompt: string) => Promise<string>;
   facts: () => ConversationFacts;
-  /** Runs a Marshal feature; it says its own fixed reply and returns it. */
-  runAction: (action: string) => Promise<string>;
+  /** Runs a Marshal feature; it says its own fixed reply and returns it with the state. */
+  runAction: (action: string) => Promise<{ state: ActionState; line: string }>;
   /** `delivering` runs once the session passed its checks, before the slow focus and paste. */
   tell: (session: string, text: string, delivering: () => void) => Promise<TellResult>;
-  open: (session: string) => Promise<boolean>;
+  open: (session: string) => Promise<ActionState | "missing">;
   /** The session's last turns as text; "missing" / "unreadable" when there is nothing Marshal may read. */
   peek: (session: string) => string | "missing" | "unreadable";
-  /** Opens an installed app by its exact listed name; false when there is none. */
-  /** media: a media feature to press once the app is open. */
-  openApp: (app: string, media: string | null) => Promise<boolean>;
+  /** Opens an installed app by its exact listed name ("missing" when there is none), then presses `media`, a media feature. */
+  openApp: (app: string, media: string | null) => Promise<AppResult>;
   speak: (text: string, lang: ConversationLang) => void;
   /** The project digest (#530); null when the project is not one Marshal may read. */
   recall: (project: string, days: number | null) => Promise<string | null>;
@@ -347,6 +376,23 @@ export type ConversationDeps = {
   agentTimeoutMs?: number;
   now?: () => number;
 };
+
+/**
+ * Checks `check` now and then every `stepMs` until it holds or `timeoutMs`
+ * passes: a bounded wait for one action's effect, never a standing poller (#281).
+ */
+export async function confirmWithin(
+  check: () => boolean | Promise<boolean>,
+  timeoutMs: number,
+  stepMs = 250,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+): Promise<boolean> {
+  for (let waited = 0; ; waited += stepMs) {
+    if (await check()) return true;
+    if (waited >= timeoutMs) return false;
+    await sleep(stepMs);
+  }
+}
 
 class TurnTimeout extends Error {}
 
@@ -433,39 +479,48 @@ export class VoiceConversation {
     }
     if (action.kind === "feature") {
       try {
-        const answer = await this.deps.runAction(action.action);
-        this.deps.commands?.route({ kind: "feature", target: action.action.split(" ")[0], outcome: "answered" });
-        return answer;
+        const { state, line } = await this.deps.runAction(action.action);
+        this.deps.commands?.route({ kind: "feature", target: action.action.split(" ")[0], outcome: state === "failed" ? "failed" : "answered" });
+        return line;
       } catch (err) {
         this.deps.log?.(`[conversation] ${action.action} failed: ${err instanceof Error ? err.message : String(err)}`);
         return this.fail(conversationLine("failed", lang), lang);
       }
     }
-    if (action.kind === "app") {
-      const opened = await this.deps.openApp(action.app, action.media).catch(() => false);
-      this.deps.commands?.route({ kind: "feature", target: action.app, outcome: opened ? "answered" : "failed" });
-      if (opened) {
-        this.deps.speak(reply.say, lang);
-        return reply.say;
-      }
-      return this.fail(conversationLine("noApp", lang, action.app), lang);
-    }
+    if (action.kind === "app") return this.openApp(action.app, action.media, lang);
     if (action.kind === "open") {
-      if (await this.deps.open(action.session)) {
-        this.deps.speak(reply.say, lang);
-        return reply.say;
-      }
-      return this.fail(conversationLine("missing", lang, action.session), lang);
+      const state = await this.deps.open(action.session).catch(() => "failed" as const);
+      if (state === "missing") return this.fail(conversationLine("missing", lang, action.session), lang);
+      if (state === "failed") return this.fail(conversationLine("sessionFailed", lang, action.session), lang);
+      this.deps.commands?.route({ kind: "session", target: action.session, outcome: "answered" });
+      return this.say(conversationLine(state === "done" ? "sessionDone" : "sessionUnverified", lang, action.session), lang);
     }
     if (action.kind === "peek") return this.peek(action.session, said, lang, turn);
     if (action.kind === "start") return this.start(reply.say, action.project, action.brief, lang, turn);
     if (action.kind !== "tell") return this.fail(conversationLine("unclear", lang), lang);
-    // Focus and paste take ~3 s: the confirmation is said while they run, "done" after.
+    // Focus and paste take ~3 s: the confirmation is said while they run, the checked result after.
     const result = await this.deps.tell(action.session, action.text, () => this.deps.speak(reply.say, lang));
-    this.deps.commands?.route({ kind: "session", target: action.session, outcome: result === "ok" ? "sent" : "failed" });
-    const line = conversationLine(result === "ok" ? "done" : result === "failed" ? "delivery" : result, lang, action.session);
+    const sent = result === "done" || result === "unverified";
+    this.deps.commands?.route({ kind: "session", target: action.session, outcome: sent ? "sent" : "failed" });
+    const line = conversationLine(result === "unverified" ? "tellUnverified" : result === "failed" ? "delivery" : result, lang, action.session);
     this.deps.speak(line, lang);
-    return result === "ok" ? reply.say : line;
+    return result === "done" ? reply.say : line;
+  }
+
+  private async openApp(app: string, media: string | null, lang: ConversationLang): Promise<string> {
+    const result = await this.deps.openApp(app, media).catch((): AppResult => ({ state: "failed", media: null }));
+    if (result.state === "missing") return this.fail(conversationLine("noApp", lang, app), lang);
+    if (result.state === "failed") return this.fail(conversationLine("appFailed", lang, app), lang);
+    this.deps.commands?.route({ kind: "feature", target: app, outcome: result.media === "failed" ? "failed" : "answered" });
+    const lines = [conversationLine(result.state === "done" ? "appDone" : "appUnverified", lang, app)];
+    // No media key can be confirmed: Marshal cannot see what owns Now Playing.
+    if (result.media) lines.push(conversationLine(result.media === "failed" ? "mediaFailed" : "mediaUnverified", lang));
+    return this.say(lines.join(" "), lang);
+  }
+
+  private say(line: string, lang: ConversationLang): string {
+    this.deps.speak(line, lang);
+    return line;
   }
 
   private async peek(session: string, said: string, lang: ConversationLang, turn: number): Promise<string> {
