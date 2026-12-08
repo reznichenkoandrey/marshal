@@ -46,6 +46,19 @@
   Сторінка однаково малює кадри (прапорець `disable-backgrounding-occluded-windows`), а `capturePage`
   знімає її як завжди. `MARSHAL_E2E_VISIBLE=1` показує вікна, щоб подивитись очима. Smoke запускає
   справжній main і на кілька секунд відкриває home із фокусом.
+- **Bench голосової маршрутизації — `npm run bench:voice`** (#575, лише локально, не в CI: кожна команда — справжній
+  хід моделі на підписці). Кожна команда з `tests/fixtures/voice-bench.json` (~100, uk + en, пастки: «дякую, це все»,
+  суржик, сесія з іменем як у застосунку, near-miss-и `matchLocalCommand`) іде через справжній промпт простого режиму
+  (`CONVERSATION_SYSTEM_PROMPT` + `buildConversationPrompt`) і `ClaudeProcessPool` з фіксованим фейковим станом, а дія з
+  `parseConversationReply` порівнюється з міткою (`say`, `ask`, `feature:<name>`, `tell:<сесія>`, `open:`, `peek:`,
+  `app:<назва>[+media]`, `recall:<проєкт|*>`, `start:<проєкт>`; кілька допустимих — масив). Команди, які main ловить до
+  моделі (`matchSleepCommand` → `matchLocalCommand` → `matchIdeaCommand`), перевіряються самими matchers, без ходу
+  моделі (`local:<дія>`, `sleep:<sleep|wake>`, `idea`). Вивід — PASS/FAIL на кейс, точність і що змінилось з
+  попереднього прогону на тій самій моделі; результати — `~/Screenshots/marshal/bench/voice-<час>.json`
+  (`MARSHAL_BENCH_DIR` — інша тека). Прапорці: `--model sonnet`, `--concurrency 3`, `--only <префікс id>`.
+  `--from-log <userData>/assistant/command-log.json` робить шаблон для розмітки з реальних команд власника в
+  `~/Screenshots/marshal/bench/owner-cases.json` (у репо він не потрапляє); `--cases <файл>` проганяє розмічений файл.
+  Потрібен залогінений `claude` (`claude auth status`). Знайдений хибний маршрут — issue, а не правка промпту в тому ж PR.
 - Тести живуть у `tests/` на рівні проєкту
 - Нові pure helpers мають бути `export`-нуті з testable форми (не внутрішні методи)
 - Перед коммітом: `npm run check` (typecheck + test)
