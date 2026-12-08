@@ -1,4 +1,7 @@
+import { dictionary } from "cmu-pronouncing-dictionary";
 import { describe, expect, it } from "vitest";
+
+import { buildPhoneTable, englishToCyrillic, tableLookup } from "../desktop/speech/en-phonetics.ts";
 
 import {
   DEFAULT_SPEECH_RATE,
@@ -8,6 +11,7 @@ import {
   SpeechQueue,
   detectSpeechLang,
   normalizeSpeechRate,
+  numberToUkrainian,
   parseSayVoices,
   pickVoice,
   pronounceForUkrainian,
@@ -173,7 +177,7 @@ describe("pronounceForUkrainian", () => {
   });
 
   it("does not read a term inside a longer word as that term", () => {
-    expect(pronounceForUkrainian("prompts, PRX1, bugfix, APIv2")).toBe("промптс, PRX1, бугфікс, APIv2");
+    expect(pronounceForUkrainian("prompts, PRX1, bugfix, APIv2")).toBe("промптс, пі-ар-екс один, бугфікс, Апів два");
   });
 
   it("spells leftover Latin in Cyrillic so no voice swallows it", () => {
@@ -184,5 +188,54 @@ describe("pronounceForUkrainian", () => {
 
   it("keeps Ukrainian text and inflection suffixes after a hyphen", () => {
     expect(pronounceForUkrainian("Два PR-и чекають")).toBe("Два пі-ар-и чекають");
+  });
+});
+
+describe("numbers in Ukrainian speech (#595)", () => {
+  it("reads integers as cardinal words", () => {
+    expect(numberToUkrainian(0)).toBe("нуль");
+    expect(numberToUkrainian(4)).toBe("чотири");
+    expect(numberToUkrainian(13)).toBe("тринадцять");
+    expect(numberToUkrainian(553)).toBe("пʼятсот пʼятдесят три");
+    expect(numberToUkrainian(1998)).toBe("одна тисяча девʼятсот девʼяносто вісім");
+    expect(numberToUkrainian(2000)).toBe("дві тисячі");
+    expect(numberToUkrainian(11_000)).toBe("одинадцять тисяч");
+    expect(numberToUkrainian(25_005)).toBe("двадцять пʼять тисяч пʼять");
+    expect(numberToUkrainian(3_000_001)).toBe("три мільйони один");
+  });
+
+  it("speaks numbers in a phrase, digit by digit when they are not quantities", () => {
+    expect(pronounceForUkrainian("Мерджити номер 1998 і робити 4 зміни")).toBe(
+      "Мерджити номер одна тисяча девʼятсот девʼяносто вісім і робити чотири зміни"
+    );
+    expect(pronounceForUkrainian("Код 007, PR1 готовий")).toBe("Код нуль нуль сім, пі-ар один готовий");
+  });
+});
+
+describe("English words in Ukrainian speech (#596)", () => {
+  const phones = tableLookup(buildPhoneTable(dictionary));
+
+  it("finds words in the sorted phone table", () => {
+    expect(phones("file")).toBe("F AY L");
+    expect(phones("aardvark")).toBeDefined();
+    expect(phones("zzzz")).toBeUndefined();
+    expect(phones("snoriq")).toBeUndefined();
+  });
+
+  it("writes English words by sound, not letter by letter", () => {
+    expect(pronounceForUkrainian("file issues from live test", phones)).toBe("файл ішʼюз фром лайв тест");
+    expect(pronounceForUkrainian("pre-flight і user prompts", phones)).toBe("прі-флайт і юзер промптс");
+    expect(pronounceForUkrainian("Claude vs Telegram", phones)).toBe("клод проти телеграм");
+    expect(pronounceForUkrainian("ci.yml зелений", phones)).toBe("сі-ай.ямл зелений");
+  });
+
+  it("splits camelCase and keeps unknown words letter by letter", () => {
+    expect(pronounceForUkrainian("У проєкті traidingBot і snoriq", phones)).toBe("У проєкті траідінг Бот і снорік");
+    expect(pronounceForUkrainian("Snoriq готовий", phones)).toBe("Снорік готовий");
+  });
+
+  it("keeps the capital of a word that starts a sentence", () => {
+    expect(englishToCyrillic("Flight", "F L AY T")).toBe("Флайт");
+    expect(englishToCyrillic("yes", "Y EH S")).toBe("єс");
   });
 });
