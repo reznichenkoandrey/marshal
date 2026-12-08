@@ -3844,7 +3844,9 @@ async function answerLocally(text: string, command: LocalCommand): Promise<void>
     }
     return;
   }
-  const reply = command.kind === "status"
+  const reply = command.kind === "undo"
+    ? assistantDispatcher?.undoLastAction(command.lang) ?? (command.lang === "uk" ? "Нічого скасовувати." : "Nothing to undo.")
+    : command.kind === "status"
     ? describeSessionStatus(listLiveSessions()
       .filter((session) => !assistantDispatcher?.isDispatcher(session))
       .map((session) => ({ project: session.name === GENERAL_NAME ? GENERAL_NAME : projectOf(session.cwd), status: session.status, waitingFor: session.waitingFor })), command.lang)

@@ -35,6 +35,13 @@ describe("matchLocalCommand", () => {
     expect(matchLocalCommand("Marshal, are you there?")).toEqual({ kind: "presence", lang: "en" });
   });
 
+  it("takes back the last change of general on undo, only as a whole short phrase (#574)", () => {
+    expect(matchLocalCommand("Маршал, скасуй.")).toEqual({ kind: "undo", lang: "uk" });
+    expect(matchLocalCommand("скасуй останню дію, будь ласка")).toEqual({ kind: "undo", lang: "uk" });
+    expect(matchLocalCommand("Marshal, undo that")).toEqual({ kind: "undo", lang: "en" });
+    expect(matchLocalCommand("скасуй зустріч о третій")).toBeNull();
+  });
+
   it.each([
     "відкрий перекладач і переклади цей лист",
     "переклади привіт англійською",

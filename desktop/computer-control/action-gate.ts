@@ -18,7 +18,13 @@ export type Confirm = { verb: ConfirmVerb; what: string };
  * `free`: a change that needs no question (media transport, volume).
  * A write with neither is never run.
  */
-export type ActionClass = { kind: ActionKind; reason: string; confirm?: Confirm; free?: boolean };
+export type ActionClass = { kind: ActionKind; reason: string; confirm?: Confirm; free?: boolean; change?: Change };
+/** A named file change with resolved paths: what the undo journal reads before it runs (#574). */
+export type Change =
+  | { op: "rm" | "mv" | "cp" | "touch"; paths: string[] }
+  | { op: "mkdir"; paths: string[]; parents: boolean }
+  | { op: "write"; path: string; content: string }
+  | { op: "edit"; path: string; oldString: string; newString: string; replaceAll: boolean };
 export type GateMode = "read" | "ask";
 
 export type GateContext = {
@@ -158,7 +164,7 @@ const MAX_NAMED_PATHS = 5;
 const TOOLING_PATH = /(^|\/)\.(git|claude)(\/|$)/;
 const URL_PATH_MAX = 60;
 
-/** The paths of a file command when it has no flags and all of them may be touched; null otherwise. */
+/** The resolved paths of a file command when it has no flags and all of them may be touched; null otherwise. */
 function plainPaths(args: string[], cwd: string, ctx: GateContext, allowedFlags: readonly string[] = []): string[] | ActionClass | null {
   const paths = args.filter((arg) => !allowedFlags.includes(arg));
   if (paths.length === 0 || paths.length > MAX_NAMED_PATHS || paths.some((arg) => arg.startsWith("-") || /[*?[]/.test(arg))) return null;
@@ -167,16 +173,19 @@ function plainPaths(args: string[], cwd: string, ctx: GateContext, allowedFlags:
     if (refusal) return refusal.kind === "forbidden" ? refusal : null;
     if (TOOLING_PATH.test(resolvePath(arg, cwd, ctx.home))) return null;
   }
-  return paths.map((arg) => path.basename(resolvePath(arg, cwd, ctx.home)));
+  return paths.map((arg) => resolvePath(arg, cwd, ctx.home));
 }
 
 /** A change the gate can name to the owner, a forbidden one, or null when it is not understood. */
 function confirmable(cmd: string, args: string[], cwd: string, ctx: GateContext): ActionClass | null {
   const named = (verb: ConfirmVerb, count: number | null, flags: readonly string[] = []): ActionClass | null => {
-    const names = plainPaths(args, cwd, ctx, flags);
-    if (!names || !Array.isArray(names)) return names;
-    if (count !== null && names.length !== count) return null;
-    return CONFIRM(verb, verb === "move" || verb === "copy" ? `${names[0]} → ${names[1]}` : names.join(", "), `${cmd} changes files`);
+    const paths = plainPaths(args, cwd, ctx, flags);
+    if (!paths || !Array.isArray(paths)) return paths;
+    if (count !== null && paths.length !== count) return null;
+    const names = paths.map((resolved) => path.basename(resolved));
+    const result = CONFIRM(verb, verb === "move" || verb === "copy" ? `${names[0]} → ${names[1]}` : names.join(", "), `${cmd} changes files`);
+    if (cmd === "mkdir") return { ...result, change: { op: "mkdir", paths, parents: args.includes("-p") } };
+    return cmd === "rm" || cmd === "mv" || cmd === "cp" || cmd === "touch" ? { ...result, change: { op: cmd, paths } } : result;
   };
   if (cmd === "rm") return named("delete", null);
   if (cmd === "mv") return named("move", 2);
@@ -304,8 +313,15 @@ export function classifyAction(raw: string, ctx: GateContext): ActionClass {
     if (typeof target !== "string" || !target) return WRITE(`${tool} without a file`);
     const refusal = pathRefusal(target, dir, ctx);
     if (refusal) return refusal;
-    if (TOOLING_PATH.test(resolvePath(target, dir, ctx.home))) return WRITE(`${tool} to a tooling folder`);
-    return CONFIRM(tool === "Write" ? "write" : "edit", path.basename(resolvePath(target, dir, ctx.home)), `${tool} changes a file`);
+    const resolved = resolvePath(target, dir, ctx.home);
+    if (TOOLING_PATH.test(resolved)) return WRITE(`${tool} to a tooling folder`);
+    const result = CONFIRM(tool === "Write" ? "write" : "edit", path.basename(resolved), `${tool} changes a file`);
+    const { content, old_string: oldString, new_string: newString, replace_all: replaceAll } = input ?? {};
+    if (tool === "Write" && typeof content === "string") return { ...result, change: { op: "write", path: resolved, content } };
+    if (tool === "Edit" && typeof oldString === "string" && typeof newString === "string") {
+      return { ...result, change: { op: "edit", path: resolved, oldString, newString, replaceAll: replaceAll === true } };
+    }
+    return result;
   }
   if (READ_TOOLS.has(tool) || tool.startsWith("mcp__ccd_turn__")) return READ();
   if (tool.startsWith("mcp__computer-use__")) return WRITE("screen control is not enabled yet");
@@ -368,7 +384,7 @@ export const DECLINED = "The owner did not say yes. Do not retry and do not try 
 const LOG_TEXT_MAX = 300;
 
 /** One line of the action log: what `general` tried and what the gate said. */
-export function actionLogLine(raw: string, result: ActionClass, at: Date, outcome?: { allowed: boolean; answer: string | null }): string {
+export function actionLogLine(raw: string, result: ActionClass, at: Date, outcome?: { allowed: boolean; answer: string | null; journaled?: boolean }): string {
   let tool = "?";
   let what = "";
   try {
@@ -381,7 +397,9 @@ export function actionLogLine(raw: string, result: ActionClass, at: Date, outcom
     // Logged as an unreadable payload.
   }
   const allowed = outcome ? outcome.allowed : result.kind === "read";
-  return `${JSON.stringify({ at: at.toISOString(), tool, what, verdict: allowed ? "allow" : "deny", kind: result.kind, reason: result.reason, ...(outcome && result.confirm ? { asked: true, answer: outcome.answer } : {}) })}\n`;
+  // A journaled change ran without a question (#574); `undo: false` is a change that left nothing to put back.
+  const extra = outcome?.journaled !== undefined ? { undo: outcome.journaled } : outcome && result.confirm ? { asked: true, answer: outcome.answer } : {};
+  return `${JSON.stringify({ at: at.toISOString(), tool, what, verdict: allowed ? "allow" : "deny", kind: result.kind, reason: result.reason, ...extra })}\n`;
 }
 
 // The hook outlives a spoken question: a hook that times out does not block the call.
@@ -411,7 +429,7 @@ export function gatePromptLines(helper: string, probe: string, mode: GateMode | 
     "Never type or read out passwords, keys or tokens, never move money or trade, never touch another person's account.",
     ...(gated ? [
       (mode === "ask"
-        ? "Marshal checks every tool call. Reading runs at once. A change it can name runs only after Marshal itself asks the owner aloud and hears a clear yes: deleting, moving, copying or creating files in your folder and the owner's project folders, writing or editing a file there, opening a file or a web page, one `osascript -e 'tell application \"<App>\" to …'` line. Just make the call: do not ask first yourself and do not chain it with other commands. Music or Spotify play, pause, next track and previous track, and `set volume output volume <0-100>`, run without a question. Everything else is refused: sending messages or mail, payments, system settings, typing or clicking in apps, shell inside AppleScript. You may read"
+        ? "Marshal checks every tool call. Reading runs at once. In your folder and the owner's project folders, moving, copying or creating files and writing or editing a file under 1 MB run at once and the owner can say \"undo\"; `rm` of a file moves it to the Trash instead, and Marshal tells you when it did. A change that cannot be put back exactly runs only after Marshal itself asks the owner aloud and hears a clear yes: overwriting a file, bigger files, opening a file or a web page, one `osascript -e 'tell application \"<App>\" to …'` line. Just make the call: do not ask first yourself and do not chain it with other commands. Music or Spotify play, pause, next track and previous track, and `set volume output volume <0-100>`, run without a question. Everything else is refused: sending messages or mail, payments, system settings, typing or clicking in apps, shell inside AppleScript. You may read"
         : "For now you only look: Marshal checks every tool call and refuses whatever changes something. You may read") + " files in your folder and in the owner's project folders, search the web, start an app with `open -a \"<App name>\"`, and run these exact reads:",
       "- `osascript -e 'tell application \"System Events\" to get name of first application process whose frontmost is true'` — the app in front",
       "- `osascript -e 'tell application \"System Events\" to get name of front window of (first application process whose frontmost is true)'` — its window title",
