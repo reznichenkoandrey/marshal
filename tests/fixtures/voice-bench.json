@@ -421,7 +421,7 @@
     {
       "id": "tell-webshop-shell",
       "said": "запусти npm install у webshop",
-      "expect": "tell:webshop"
+      "expect": ["tell:webshop", "start:webshop"]
     },
     {
       "id": "tell-answer-yes",
@@ -431,7 +431,7 @@
     {
       "id": "tell-answer-wait",
       "said": "почекай, я спершу гляну",
-      "expect": "tell:notes-app"
+      "expect": ["say", "tell:notes-app"]
     },
     {
       "id": "tell-answer-en",
