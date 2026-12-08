@@ -174,13 +174,33 @@ function startsOne(word: string, set: ReadonlySet<string>): boolean {
  * it can still become one («Маршал», «Марша», «Маршал, сто»), "no" for anything else, which is dropped.
  */
 export function stopPhrase(text: string): "stop" | "maybe" | "no" {
-  const words = text.toLowerCase().replace(/[^\p{L}\s'’-]/gu, " ").split(/\s+/).filter(Boolean);
+  const words = phraseWords(text);
   if (words.length > STOP_MAX_WORDS) return "no";
   const rest = words.filter((word) => !STOP_NAMES.has(word) && !STOP_FILLER.has(word) && !startsOne(word, STOP_NAMES));
   if (rest.length === 0) return "maybe";
   if (rest.length > 1) return "no";
   if (STOP_WORDS.has(rest[0])) return "stop";
   return rest[0] === words[words.length - 1] && startsOne(rest[0], STOP_WORDS) ? "maybe" : "no";
+}
+
+function phraseWords(text: string): string[] {
+  return text.toLowerCase().replace(/[^\p{L}\s'’-]/gu, " ").split(/\s+/).filter(Boolean);
+}
+
+/**
+ * The heard words run, in order, through what Marshal is saying: its own voice leaking past echo
+ * cancellation, so «скажи Маршал, стоп» in a phrase does not cut it (#576). A heard word may be
+ * cut short («Марша»).
+ */
+export function selfEcho(heard: string, spoken: string): boolean {
+  const said = phraseWords(heard);
+  const words = phraseWords(spoken);
+  if (said.length === 0) return false;
+  const same = (a: string, b: string) => a === b || (a.length >= STOP_PREFIX_MIN && b.startsWith(a));
+  for (let start = 0; start + said.length <= words.length; start++) {
+    if (said.every((word, i) => same(word, words[start + i]))) return true;
+  }
+  return false;
 }
 
 /** The helper's `context` command: tab-separated words, no line breaks. */
@@ -197,6 +217,8 @@ export type WakeListenerDeps = {
   onNameOnly: () => void;
   /** A stop phrase while Marshal speaks (#576): cut the speech and forget the queue. */
   onStop?: () => void;
+  /** What Marshal is saying now: a stop phrase inside it is its own echo, not the owner. */
+  spokenText?: () => string;
   /** Drives the assistant state: hearing the command, then transcribing it. */
   onPhase: (phase: { dictating: boolean; transcribing: boolean }) => void;
   /**
@@ -446,8 +468,9 @@ export class WakeListener {
     if (this.stopping) return;
     const verdict = stopPhrase(text);
     if (verdict === "maybe") return;
-    if (DEBUG) console.log(`[wake] while speaking ${JSON.stringify(text)} → ${verdict === "stop" ? "stop" : "dropped"}`);
-    if (verdict === "no") {
+    const echo = verdict === "stop" && selfEcho(text, this.deps.spokenText?.() ?? "");
+    if (DEBUG) console.log(`[wake] while speaking ${JSON.stringify(text)} → ${echo ? "own echo, dropped" : verdict === "stop" ? "stop" : "dropped"}`);
+    if (verdict === "no" || echo) {
       this.send("cancel");
       return;
     }

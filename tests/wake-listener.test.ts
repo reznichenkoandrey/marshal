@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { stopPhrase, wakeCommand, wakeContextLine, WakeListener, wakeMode } from "../desktop/assistant/wake/wake-listener.ts";
+import { selfEcho, stopPhrase, wakeCommand, wakeContextLine, WakeListener, wakeMode } from "../desktop/assistant/wake/wake-listener.ts";
 
 describe("wakeContextLine", () => {
   it("drops duplicates, blanks and line breaks", () => {
@@ -35,6 +35,26 @@ describe("stopPhrase (#576)", () => {
     expect(stopPhrase("стоп машина")).toBe("no");
     expect(stopPhrase("ну все, досить уже, стоп, стоп")).toBe("no");
     expect(stopPhrase("сьогодні зустріч о третій")).toBe("no");
+  });
+});
+
+describe("selfEcho (#576)", () => {
+  const spoken = "У проєкті Снорік дві сесії чекають. Скажи «Маршал, стоп», якщо треба.";
+
+  it("recognizes Marshal's own words run in order", () => {
+    expect(selfEcho("Маршал, стоп", spoken)).toBe(true);
+    expect(selfEcho("Марша стоп", spoken)).toBe(true);
+    expect(selfEcho("стоп", spoken)).toBe(true);
+    expect(selfEcho("скажи маршал стоп", spoken)).toBe(true);
+  });
+
+  it("lets the owner's stop phrase through", () => {
+    expect(selfEcho("Маршал, досить", spoken)).toBe(false);
+    expect(selfEcho("Маршал, стоп", "У проєкті Снорік дві сесії чекають.")).toBe(false);
+    expect(selfEcho("Маршал, будь ласка, стоп", spoken)).toBe(false);
+    expect(selfEcho("стоп Маршал", spoken)).toBe(false);
+    expect(selfEcho("Маршал, стоп", "")).toBe(false);
+    expect(selfEcho("", spoken)).toBe(false);
   });
 });
 
@@ -434,6 +454,50 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     });
     expect(stops).toBe(1);
     expect(heard).toEqual([]);
+  }, 10_000);
+
+  it("apple engine: a stop phrase inside Marshal's own words is its echo and is dropped (#576)", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "marshal-wake-"));
+    const bin = path.join(dir, "fake-speech");
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+console.log("ready");
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  if (line === "speaking") console.log("partial Маршал, стоп");
+  // The owner speaks only after the echo was cancelled.
+  if (line === "cancel" && !globalThis.owner) {
+    globalThis.owner = true;
+    console.log("partial Маршал, досить");
+  }
+});
+`
+    );
+    chmodSync(bin, 0o755);
+    const heardStops: string[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const listener = new WakeListener({
+        engine: "apple",
+        binPath: bin,
+        transcribe: async () => "",
+        allowed: async () => true,
+        spokenText: () => "Якщо треба, скажи Маршал, стоп.",
+        onCommand: (text) => reject(new Error(`command while speaking: ${text}`)),
+        onNameOnly: () => reject(new Error("name only")),
+        onStop: () => {
+          heardStops.push("stop");
+          setTimeout(() => {
+            listener.stop();
+            resolve();
+          }, 300);
+        },
+        onPhase: () => undefined
+      });
+      listener.start();
+      listener.setMode("speaking");
+      setTimeout(() => reject(new Error("no stop")), 5_000).unref();
+    });
+    expect(heardStops).toEqual(["stop"]);
   }, 10_000);
 
   it("apple engine: with the speaker check on, the stop phrase's audio is verified first (#576)", async () => {

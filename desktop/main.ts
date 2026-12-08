@@ -3551,6 +3551,7 @@ async function syncWakeListener(): Promise<void> {
     onCommand: (text) => handleVoiceCommand(text),
     // «Маршал, стоп» while it speaks (#576): the answer and whatever waits after it are dropped.
     onStop: () => speechService?.hush(),
+    spokenText: () => speechService?.spokenText() ?? "",
     // Holos says a bare «Так?» as «Знак»; «Слухаю.» comes out clean (#433).
     onNameOnly: () => {
       const ack = uiLanguage() === "uk" ? "Слухаю." : "Listening.";

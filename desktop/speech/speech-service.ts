@@ -37,6 +37,8 @@ const CUE_VOLUME = "0.5";
 // How often a pending or playing phrase re-checks the "must stay silent"
 // signals. Push-to-talk calls interrupt() directly; this catches the rest.
 const GATE_POLL_MS = 250;
+// The wake helper transcribes ~1 s behind the audio, so a finished phrase can still echo in it.
+const ECHO_TAIL_MS = 3_000;
 
 export type SpeechSettings = {
   enabled: boolean;
@@ -107,6 +109,7 @@ function engineLabel(engine: SpeechEngine, holosVoice: string): string {
 export class SpeechService {
   private readonly queue = new SpeechQueue<QueuedPhrase>();
   private current: Playback | null = null;
+  private lastSpoken = { text: "", at: 0 };
   private wavCounter = 0;
   private voices: Promise<SystemVoice[]> | null = null;
   private gateTimer: NodeJS.Timeout | null = null;
@@ -239,6 +242,15 @@ export class SpeechService {
     this.cut(false);
   }
 
+  /**
+   * What Marshal says now, with the phrase before it for a few seconds: the wake helper
+   * transcribes its echo late, maybe after the next phrase began (#576).
+   */
+  spokenText(): string {
+    const previous = Date.now() - this.lastSpoken.at < ECHO_TAIL_MS ? this.lastSpoken.text : "";
+    return [previous, this.current?.phrase.text ?? ""].filter(Boolean).join(" ");
+  }
+
   /** Stops the phrase being spoken and forgets the queue; voices stay warm, unlike `stop`. */
   hush(): void {
     if (DEBUG) console.log(`[speech] hushed${this.queue.size ? `, ${this.queue.size} queued dropped` : ""}`);
@@ -306,6 +318,7 @@ export class SpeechService {
       if (DEBUG) console.log(`[speech] played ${JSON.stringify(phrase.text)}${entry.cut ? " (cut)" : ""}${error ? ` error: ${error}` : ""}`);
       if (this.current !== entry) return;
       this.current = null;
+      this.lastSpoken = { text: phrase.text, at: Date.now() };
       if (error) console.warn("[speech] playback failed:", error);
       if (entry.requeue) this.queue.requeue(phrase);
       this.pump();
