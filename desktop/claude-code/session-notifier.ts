@@ -10,15 +10,20 @@ import type { ClaudeSession } from "./registry.ts";
 import { translate, type UiLanguage } from "../i18n/catalog.ts";
 import { shouldHoldNotification } from "../presence/call-policy.ts";
 
-/** What the owner hears (#318): a finished turn's summary, or that a session waits. */
+/**
+ * What the owner hears (#318): a finished turn's summary, or that a session waits.
+ * `outside`: the session is outside the folders that may be spoken (#588); its text is blanked here.
+ */
 export type SpokenSessionEvent =
   /** `question`: the turn ends with a question to the owner (#547); "" = one too long to say. */
-  | { kind: "finished"; sessionId: string; name: string; cwd: string; summary: string | null; question: string | null }
-  | { kind: "waiting"; sessionId: string; name: string; cwd: string; message: string; confirmation: boolean };
+  | { kind: "finished"; sessionId: string; name: string; cwd: string; summary: string | null; question: string | null; outside?: true }
+  | { kind: "waiting"; sessionId: string; name: string; cwd: string; message: string; confirmation: boolean; outside?: true };
 
 export type NotifierDeps = {
   notify: (title: string, body: string, onClick: () => void) => void;
   speak?: (event: SpokenSessionEvent) => void;
+  /** The voice is a cloud service under the owner's key (#588): false = nothing of this session is spoken. */
+  speakable?: (cwd: string) => boolean;
   summarize: (text: string) => Promise<string | null>;
   /** The turn answers the owner's voice command (#508): its plain closing paragraph is spoken without a summary. */
   voiceAnswer?: (sessionId: string, name: string) => boolean;
@@ -64,13 +69,20 @@ export class SessionNotifier {
       const body = summary ?? translate(lang, "claude.finishedFallback");
       if (shouldHoldNotification(false, (await this.deps.onCall?.()) ?? false)) this.hold(title, body);
       else this.deps.notify(title, body, onClick);
-      this.deps.speak?.({ kind: "finished", sessionId: event.sessionId, name, cwd: event.cwd, summary, question: closingQuestion(event.lastMessage, lang) });
+      const question = closingQuestion(event.lastMessage, lang);
+      if (this.speakable(event.cwd)) this.deps.speak?.({ kind: "finished", sessionId: event.sessionId, name, cwd: event.cwd, summary, question });
+      else {
+        if (question !== null) console.log("[voice] closing question not spoken: outside the allowed folders");
+        this.deps.speak?.({ kind: "finished", sessionId: event.sessionId, name, cwd: event.cwd, summary: null, question: null, outside: true });
+      }
       return;
     }
 
     const title = translate(lang, event.reason === "confirmation" ? "claude.needsConfirmation" : "claude.needsInput", { name });
     this.deps.notify(title, event.message, onClick);
-    this.deps.speak?.({ kind: "waiting", sessionId: event.sessionId, name, cwd: event.cwd, message: event.message, confirmation: event.reason === "confirmation" });
+    const confirmation = event.reason === "confirmation";
+    if (this.speakable(event.cwd)) this.deps.speak?.({ kind: "waiting", sessionId: event.sessionId, name, cwd: event.cwd, message: event.message, confirmation });
+    else this.deps.speak?.({ kind: "waiting", sessionId: event.sessionId, name, cwd: event.cwd, message: "", confirmation, outside: true });
     this.reminders.set(event.sessionId, this.setTimer(() => {
       this.reminders.delete(event.sessionId);
       // Answered from the terminal, the session no longer waits — and only
@@ -114,6 +126,10 @@ export class SessionNotifier {
     const timer = this.reminders.get(sessionId);
     if (timer) this.clearTimer(timer);
     this.reminders.delete(sessionId);
+  }
+
+  private speakable(cwd: string): boolean {
+    return this.deps.speakable?.(cwd) ?? true;
   }
 
   private nameOf(sessionId: string, cwd: string): string {

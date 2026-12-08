@@ -17,7 +17,8 @@ import {
   uninstallHooks
 } from "../desktop/claude-code/hook-installer.ts";
 import { ClaudeHookService, HOOK_PATH, rejectHookRequest } from "../desktop/claude-code/hook-service.ts";
-import { SessionNotifier } from "../desktop/claude-code/session-notifier.ts";
+import { isUnderRoots } from "../desktop/claude-code/context-router.ts";
+import { SessionNotifier, type SpokenSessionEvent } from "../desktop/claude-code/session-notifier.ts";
 import type { ClaudeSession } from "../desktop/claude-code/registry.ts";
 
 // Shape of a real ~/.claude/settings.json: other tools already own Stop and
@@ -279,6 +280,52 @@ describe("spoken tail of a voice answer (#508)", () => {
     await notifier.handle({ type: "stop", sessionId: "s1", cwd: "/p/marshal", lastMessage: "Detail.\n\nTests pass, the PR is open." });
     expect(summarize).not.toHaveBeenCalled();
     expect(notes).toEqual(["marshal: finished | Tests pass, the PR is open."]);
+  });
+});
+
+describe("only sessions under the routing roots are spoken (#588)", () => {
+  function speaking(roots: string[]) {
+    const spoken: SpokenSessionEvent[] = [];
+    const notes: string[] = [];
+    const notifier = new SessionNotifier({
+      notify: (title, body) => notes.push(`${title} | ${body}`),
+      speak: (event) => spoken.push(event),
+      speakable: (cwd) => isUnderRoots(cwd, roots),
+      summarize: async () => "Summary.",
+      findSession: () => undefined,
+      focus: () => undefined,
+      setTimer: () => 1 as unknown as NodeJS.Timeout,
+      clearTimer: () => undefined
+    });
+    return { notifier, spoken, notes };
+  }
+  const question = "Release notes are ready.\n\nMerge #12 into main now?";
+
+  it("passes nothing of a session outside the roots to speech, and still notifies", async () => {
+    const { notifier, spoken, notes } = speaking(["/Users/me/htdocs"]);
+    await notifier.handle({ type: "stop", sessionId: "s1", cwd: "/Users/me/work/shop", lastMessage: question });
+    await notifier.handle({ type: "attention", sessionId: "s1", cwd: "/Users/me/work/shop", reason: "input", message: "Which task, NSB-628?" });
+    expect(spoken).toEqual([
+      { kind: "finished", sessionId: "s1", name: "shop", cwd: "/Users/me/work/shop", summary: null, question: null, outside: true },
+      { kind: "waiting", sessionId: "s1", name: "shop", cwd: "/Users/me/work/shop", message: "", confirmation: false, outside: true }
+    ]);
+    expect(notes).toHaveLength(2);
+  });
+
+  it("speaks no session at all when the roots are empty", async () => {
+    const { notifier, spoken } = speaking([]);
+    await notifier.handle({ type: "stop", sessionId: "s1", cwd: "/Users/me/htdocs/marshal", lastMessage: question });
+    expect(spoken).toEqual([expect.objectContaining({ question: null, outside: true })]);
+  });
+
+  it("keeps a session under the roots as before", async () => {
+    const { notifier, spoken } = speaking(["/Users/me/htdocs"]);
+    await notifier.handle({ type: "stop", sessionId: "s1", cwd: "/Users/me/htdocs/marshal", lastMessage: question });
+    await notifier.handle({ type: "attention", sessionId: "s1", cwd: "/Users/me/htdocs/marshal", reason: "confirmation", message: "Allow Bash?" });
+    expect(spoken).toEqual([
+      { kind: "finished", sessionId: "s1", name: "marshal", cwd: "/Users/me/htdocs/marshal", summary: "Summary.", question: "Merge number 12 into main now?" },
+      { kind: "waiting", sessionId: "s1", name: "marshal", cwd: "/Users/me/htdocs/marshal", message: "Allow Bash?", confirmation: true }
+    ]);
   });
 });
 
