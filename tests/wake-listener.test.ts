@@ -14,18 +14,24 @@ describe("wakeContextLine", () => {
 
 describe("stopPhrase (#576)", () => {
   it("stops on a stop word with or without the name", () => {
-    for (const text of ["Маршал, стоп.", "Маршал, досить", "stop", "Marshal, stop!", "Гей, Маршал, замовкни", "be quiet", "Стоп, будь ласка"]) {
+    for (const text of ["Маршал, стоп.", "Марша стоп", "Маршал, досить", "stop", "Marshal, stop!", "Гей, Маршал, замовкни", "be quiet", "Стоп, будь ласка"]) {
       expect(stopPhrase(text)).toBe("stop");
     }
   });
 
   it("waits while only the name is heard", () => {
     expect(stopPhrase("Маршал")).toBe("maybe");
+    expect(stopPhrase("Марша")).toBe("maybe");
+    expect(stopPhrase("Марш")).toBe("maybe");
+    expect(stopPhrase("Маршал, сто")).toBe("maybe");
+    expect(stopPhrase("Марша, дос")).toBe("maybe");
     expect(stopPhrase("")).toBe("maybe");
   });
 
   it("drops anything else heard while Marshal speaks", () => {
     expect(stopPhrase("Маршал, відкрий перекладач")).toBe("no");
+    expect(stopPhrase("Ма")).toBe("no");
+    expect(stopPhrase("сто машин")).toBe("no");
     expect(stopPhrase("стоп машина")).toBe("no");
     expect(stopPhrase("ну все, досить уже, стоп, стоп")).toBe("no");
     expect(stopPhrase("сьогодні зустріч о третій")).toBe("no");
@@ -391,7 +397,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   }
   // The stop phrase only comes after the dropped talk was cancelled.
   if (line === "cancel" && log.filter((l) => l === "cancel").length === 1) {
+    console.log("partial Марша");
     console.log("partial Маршал");
+    console.log("partial Маршал, сто");
     console.log("partial Маршал, стоп");
   }
 });

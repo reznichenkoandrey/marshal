@@ -162,17 +162,25 @@ const STOP_NAMES = new Set(["маршал", "маршале", "маршалл", 
 const STOP_FILLER = new Set(["будь", "ласка", "вже", "please", "be", "ok", "окей"]);
 const STOP_WORDS = new Set(["стоп", "досить", "зупинись", "замовкни", "помовч", "тихо", "stop", "enough", "quiet"]);
 const STOP_MAX_WORDS = 4;
+const STOP_PREFIX_MIN = 3;
+
+/** «Марша»: the first partial cuts the name short, and dropping it killed the stretch before «стоп» (#576). */
+function startsOne(word: string, set: ReadonlySet<string>): boolean {
+  return word.length >= STOP_PREFIX_MIN && [...set].some((entry) => entry.startsWith(word));
+}
 
 /**
  * Text heard while Marshal speaks (#576): "stop" for «Маршал, стоп» / "stop" alone, "maybe" while
- * it can still become one («Маршал»), "no" for anything else, which is dropped.
+ * it can still become one («Маршал», «Марша», «Маршал, сто»), "no" for anything else, which is dropped.
  */
 export function stopPhrase(text: string): "stop" | "maybe" | "no" {
   const words = text.toLowerCase().replace(/[^\p{L}\s'’-]/gu, " ").split(/\s+/).filter(Boolean);
   if (words.length > STOP_MAX_WORDS) return "no";
-  const rest = words.filter((word) => !STOP_NAMES.has(word) && !STOP_FILLER.has(word));
+  const rest = words.filter((word) => !STOP_NAMES.has(word) && !STOP_FILLER.has(word) && !startsOne(word, STOP_NAMES));
   if (rest.length === 0) return "maybe";
-  return rest.length === 1 && STOP_WORDS.has(rest[0]) ? "stop" : "no";
+  if (rest.length > 1) return "no";
+  if (STOP_WORDS.has(rest[0])) return "stop";
+  return rest[0] === words[words.length - 1] && startsOne(rest[0], STOP_WORDS) ? "maybe" : "no";
 }
 
 /** The helper's `context` command: tab-separated words, no line breaks. */
