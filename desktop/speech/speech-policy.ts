@@ -1,3 +1,5 @@
+import { bundledPhones, englishToCyrillic, type PhoneLookup } from "./en-phonetics.ts";
+
 export type SpeechLang = "uk" | "en";
 
 export type SystemVoice = {
@@ -169,6 +171,11 @@ export const SPOKEN_TERMS: Readonly<Record<string, string>> = {
   release: "реліз",
   build: "білд",
   issue: "ішʼю",
+  issues: "ішʼюз",
+  live: "лайв",
+  vs: "проти",
+  yml: "ямл",
+  ci: "сі-ай",
   review: "рев'ю",
   bug: "баг",
   fix: "фікс",
@@ -213,7 +220,7 @@ const LATIN_SOUNDS: ReadonlyArray<[string, string]> = [
   ["s", "с"], ["t", "т"], ["u", "у"], ["v", "в"], ["w", "в"], ["x", "кс"], ["y", "і"], ["z", "з"]
 ];
 
-// ponytail: letter-by-letter reading, not English phonetics; a name that sounds wrong goes into SPOKEN_TERMS.
+// ponytail: letter-by-letter reading, for words the English dictionary does not know (`snoriq`).
 function transliterate(word: string): string {
   let rest = word.toLowerCase();
   let spoken = "";
@@ -225,14 +232,68 @@ function transliterate(word: string): string {
   return word[0] === word[0].toUpperCase() ? spoken[0].toUpperCase() + spoken.slice(1) : spoken;
 }
 
-/** Rewrites English terms of a Ukrainian phrase the way the team says them (#371). */
-export function pronounceForUkrainian(text: string): string {
+const ONES = ["нуль", "один", "два", "три", "чотири", "пʼять", "шість", "сім", "вісім", "девʼять"];
+const TEENS = [
+  "десять", "одинадцять", "дванадцять", "тринадцять", "чотирнадцять",
+  "пʼятнадцять", "шістнадцять", "сімнадцять", "вісімнадцять", "девʼятнадцять"
+];
+const TENS = ["", "", "двадцять", "тридцять", "сорок", "пʼятдесят", "шістдесят", "сімдесят", "вісімдесят", "девʼяносто"];
+const HUNDREDS = ["", "сто", "двісті", "триста", "чотириста", "пʼятсот", "шістсот", "сімсот", "вісімсот", "девʼятсот"];
+// [one, two to four, five and up]
+const THOUSAND = ["тисяча", "тисячі", "тисяч"];
+const MILLION = ["мільйон", "мільйони", "мільйонів"];
+
+function belowThousand(value: number, feminine: boolean): string[] {
+  const words = [HUNDREDS[Math.floor(value / 100)]];
+  const rest = value % 100;
+  if (rest >= 10 && rest < 20) return [...words, TEENS[rest - 10]].filter(Boolean);
+  words.push(TENS[Math.floor(rest / 10)]);
+  const one = rest % 10;
+  if (one) words.push(feminine && one === 1 ? "одна" : feminine && one === 2 ? "дві" : ONES[one]);
+  return words.filter(Boolean);
+}
+
+function pluralForm(value: number, forms: readonly string[]): string {
+  const rest = value % 100;
+  if (rest >= 11 && rest <= 14) return forms[2];
+  if (value % 10 === 1) return forms[0];
+  return value % 10 >= 2 && value % 10 <= 4 ? forms[1] : forms[2];
+}
+
+/** Cardinal number in words (masculine); local voices skip or misread digits (#595). */
+export function numberToUkrainian(value: number): string {
+  if (value === 0) return ONES[0];
+  const millions = Math.floor(value / 1_000_000);
+  const thousands = Math.floor(value / 1000) % 1000;
+  const words: string[] = [];
+  if (millions) words.push(...belowThousand(millions, false), pluralForm(millions, MILLION));
+  if (thousands) words.push(...belowThousand(thousands, true), pluralForm(thousands, THOUSAND));
+  words.push(...belowThousand(value % 1000, false));
+  return words.join(" ");
+}
+
+const NUMBER = /\d+/g;
+const MAX_CARDINAL_DIGITS = 9;
+const speakDigits = (digits: string): string =>
+  digits.length > MAX_CARDINAL_DIGITS || (digits.length > 1 && digits[0] === "0")
+    ? [...digits].map((digit) => ONES[Number(digit)]).join(" ")
+    : numberToUkrainian(Number(digits));
+// "PR1" → "PR 1", "traidingBot" → "traiding Bot": each part then reads on its own (#596).
+const WORD_SEAM = /(?<=\p{L})(?=\d)|(?<=\d)(?=\p{L})|(?<=\p{Ll})(?=\p{Lu})/gu;
+
+/** Rewrites English terms of a Ukrainian phrase the way the team says them (#371, #595, #596). */
+export function pronounceForUkrainian(text: string, phones: PhoneLookup = bundledPhones): string {
   return (
     text
       .replace(SPOKEN_TERM_PATTERN, (match) => SPOKEN_TERM_LOOKUP.get(match.toLowerCase()) ?? match)
+      .replace(WORD_SEAM, " ")
       .replace(ABBREVIATION, (match) => [...match].map((letter) => LETTER_NAMES[letter]).join("-"))
-      // Any Latin left (a project folder like `snoriq`) lost its first letters in Holos (#453).
-      .replace(LEFTOVER_LATIN, transliterate)
+      // Any Latin left lost its first letters in Holos (#453): English words by their dictionary sound.
+      .replace(LEFTOVER_LATIN, (word) => {
+        const known = phones(word.toLowerCase());
+        return known ? englishToCyrillic(word, known) : transliterate(word);
+      })
+      .replace(NUMBER, speakDigits)
   );
 }
 

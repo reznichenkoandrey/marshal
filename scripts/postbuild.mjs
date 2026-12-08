@@ -80,6 +80,15 @@ await copyDirectory(desktopRendererSourceDir, desktopRendererDistDir);
   }
 }
 
+// English pronunciations for local Ukrainian voices (#596): the CMU dictionary
+// as one sorted `word\tPHONES` table (2.8 MB) next to en-phonetics.js. The
+// package is a devDependency: its 4.7 MB JS module would cost main ~88 MB.
+{
+  const { dictionary } = await import("cmu-pronouncing-dictionary");
+  const { buildPhoneTable } = await import(pathToFileURL(path.join(root, "dist", "desktop", "speech", "en-phonetics.js")).href);
+  await fs.writeFile(path.join(root, "dist", "desktop", "speech", "en-phones.tsv"), buildPhoneTable(dictionary), "latin1");
+}
+
 // The UI catalogs (#330) live in TypeScript for main; renderer windows get the
 // same objects as a classic script, loaded in <head> before i18n.js.
 const { CATALOGS } = await import(pathToFileURL(path.join(root, "dist", "desktop", "i18n", "catalog.js")).href);
