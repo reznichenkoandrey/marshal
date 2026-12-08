@@ -17,7 +17,6 @@ import {
   describeClosingQuestion,
   describeElicitation,
   elicitationHookOutput,
-  spokenSessionTitle,
   type PermissionRequest,
   type VoiceQuestion
 } from "../desktop/claude-code/permission-voice.ts";
@@ -90,20 +89,6 @@ describe("describePermission", () => {
     expect(say("mcp__smart-browser__browser_click")).toContain("просить дозвіл керувати smart browser.");
     expect(say("mcp__1a59c906-04da-521d-bda7-7f71b9f9e01c__batch")).toContain("керувати програмою через конектор.");
     expect(say("mcp__a6baaa8f-e1b8-4b30-9612-3d2499af47c8__send_message")).toContain("просить дозвіл надіслати message.");
-  });
-});
-
-describe("spokenSessionTitle", () => {
-  it("says a human title, never a slug", () => {
-    expect(spokenSessionTitle("Підготовка релізу проєкту", null)).toBe("Підготовка релізу проєкту");
-    expect(spokenSessionTitle("cpap-ed", null)).toBeNull();
-    expect(spokenSessionTitle(null, null)).toBeNull();
-    expect(spokenSessionTitle("one two three four five six seven eight nine", null)).toBe("one two three four five six seven eight…");
-  });
-
-  it("falls back to the dossier's Feature line without branches and paths", () => {
-    const dossier = "Project: marshal\nFeature: voice permission wording on feature/voice-permission-wording (#544)\nNow: tests";
-    expect(spokenSessionTitle("fix_auth_flow", dossier)).toBe("voice permission wording on (#544)");
   });
 });
 

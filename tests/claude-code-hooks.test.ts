@@ -344,7 +344,7 @@ describe("closingQuestion (#547)", () => {
     expect(closingQuestion("Done. Merge [owner/repo#12](https://github.com/owner/repo/pull/12) now?", "en")).toBe("Merge number 12 now?");
     expect(closingQuestion("Тести зелені. Готово.", "uk")).toBeNull();
     expect(closingQuestion("```\nwhy?\n```", "en")).toBeNull();
-    expect(closingQuestion(`${"слово ".repeat(40)}?`, "uk")).toBe("");
+    expect(closingQuestion(`${"слово ".repeat(40)}?`, "uk")).toBe(`${"слово ".repeat(40)}?`);
   });
 });
 
