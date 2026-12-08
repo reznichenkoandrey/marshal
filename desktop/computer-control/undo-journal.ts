@@ -19,8 +19,8 @@ export const UNDO_MAX_BYTES = 1024 * 1024;
 export const UNDO_MAX_ENTRIES = 20;
 
 type Op =
-  | { op: "move"; from: string; to: string; ino: number }
-  | { op: "trash"; from: string; trashed: string; ino: number }
+  | { op: "move"; from: string; to: string; id: string }
+  | { op: "trash"; from: string; trashed: string; id: string }
   | { op: "copy"; copy: string; hash: string }
   | { op: "created-file"; path: string }
   | { op: "times"; path: string; atimeMs: number; mtimeMs: number }
@@ -43,6 +43,12 @@ export type UndoResult =
   | { kind: "failed"; entry: UndoEntry; error: string };
 
 const sha = (data: Buffer | string): string => crypto.createHash("sha256").update(data).digest("hex");
+
+// The inode alone is not enough: ext4 hands a freed inode to the next new file at once.
+// rename keeps all three, so a moved file still matches and a new one in its place does not.
+function fileId(info: fs.Stats | null): string {
+  return info ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}` : "";
+}
 
 function stat(target: string): fs.Stats | null {
   try {
@@ -90,7 +96,7 @@ function prepareOps(change: Change, trash: (from: string) => string | null): Op[
       const parent = parentIsDir(to);
       // An existing destination would be overwritten; another volume changes the inode.
       if (!source || !parent || stat(to) || parent.dev !== source.dev) return null;
-      return [{ op: "move", from, to, ino: source.ino }];
+      return [{ op: "move", from, to, id: fileId(source) }];
     }
     case "cp": {
       const [from, target] = change.paths;
@@ -134,14 +140,14 @@ function prepareOps(change: Change, trash: (from: string) => string | null): Op[
         if (!stat(target)?.isFile()) return null;
       }
       for (const from of change.paths) {
-        const ino = stat(from)?.ino ?? -1;
+        const id = fileId(stat(from));
         const trashed = trash(from);
         if (!trashed) {
           // Put back what was already moved: either all of it goes to the Trash or none.
           for (const done of ops.reverse()) if (done.op === "trash") fs.renameSync(done.trashed, done.from);
           return null;
         }
-        ops.push({ op: "trash", from, trashed, ino });
+        ops.push({ op: "trash", from, trashed, id });
       }
       return ops;
     }
@@ -211,8 +217,8 @@ function opState(op: Op): OpState {
     case "trash": {
       const at = op.op === "move" ? op.to : op.trashed;
       const now = stat(at);
-      if (now?.ino === op.ino && !stat(op.from)) return "applied";
-      if (op.op === "move" && !now && stat(op.from)?.ino === op.ino) return "absent";
+      if (now && fileId(now) === op.id && !stat(op.from)) return "applied";
+      if (op.op === "move" && !now && fileId(stat(op.from)) === op.id) return "absent";
       return "changed";
     }
     case "copy": {
