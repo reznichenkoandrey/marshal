@@ -3591,7 +3591,8 @@ async function listenForWakeCommand(ack: string): Promise<void> {
   if (!speechService || assistantInputs.asleep) return;
   // Open at once too: the owner may go on before «Слухаю.» is synthesized.
   wakeListener?.listenForCommand(WAKE_FOLLOW_UP_MS);
-  const spoken = await speechService.speak(ack, { key: "assistant:ask" });
+  // The owner just called: the ack does not wait for another app's audio to stop (#613).
+  const spoken = await speechService.speak(ack, { key: "assistant:ask", force: true });
   if (process.env.MARSHAL_ASSISTANT_DEBUG !== "0") console.log(`[wake] ${ack} → ${spoken.ok ? "queued" : spoken.error}`);
   if (spoken.ok) announceToAssistant(ack);
   await Promise.race([speechService.whenQuiet(), new Promise((resolve) => setTimeout(resolve, ANSWER_QUIET_WAIT_MS))]);

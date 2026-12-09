@@ -488,8 +488,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 console.log("ready");
 console.log("partial Марш");
 console.log("partial Маршрутка їде");
-console.log("closed");
-console.log("closed");
+console.log("closed -41.6");
+console.log("closed -48.2");
+console.log("quiet -57.4");
 setInterval(() => undefined, 1000);
 `
     );
@@ -512,8 +513,15 @@ setInterval(() => undefined, 1000);
           resolve();
         }, 1_500);
       });
-      const lines = log.mock.calls.map((call) => String(call[0])).filter((line) => line.includes("not a command"));
-      expect(lines).toEqual(['[wake] not a command "Маршрутка їде"']);
+      const lines = log.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => /not a command|no words|under the gate/.test(line));
+      // #612: a stretch with no words and sound under the gate leave a trace too.
+      expect(lines).toEqual([
+        '[wake] not a command "Маршрутка їде" (peak -42 dB)',
+        "[wake] no words (peak -48 dB)",
+        "[wake] sound under the gate (-57 dB)"
+      ]);
     } finally {
       log.mockRestore();
     }

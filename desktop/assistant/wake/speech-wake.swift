@@ -13,6 +13,8 @@
 //   ready              armed and listening
 //   partial <text>     volatile text of the current stretch, on every change
 //   level <dBFS>       every 100 ms while held
+//   closed <dBFS>      an unheld stretch ended on quiet; its loudest 100 ms (#612)
+//   quiet <dBFS>       sound up to 12 dB under the gate, at most once per 10 s: a voice too far to wake (#612)
 //   final <text>       the held stretch, finalized after `end`
 //   status <s>         with --status: installed | supported | unsupported
 //   error <message>    fatal; the process exits 1
@@ -115,6 +117,7 @@ final class Stretch {
   var samples = 0
   var quietSamples = 0
   var held = false
+  var peak = -Float.infinity
 
   var text: String {
     parts.map(\.text).joined(separator: " ")
@@ -190,6 +193,10 @@ var contextWords = [String]()
 var ring = [Float]()
 // Audio of the stretch that closed on quiet just before main's `hold` arrived.
 var closedPcm = [Float]()
+// Samples since the last `quiet` line; starts full so the first one is not held back.
+var sinceQuiet = Int.max
+let quietEvery = sampleRate * 10
+let quietRangeDb: Float = 12
 
 func writeWav(_ samples: [Float], to path: String) {
   var data = Data()
@@ -244,6 +251,11 @@ final class Listener {
     let level = dbfs(samples)
     let loud = level >= gateDb
     if stretch == nil {
+      sinceQuiet = sinceQuiet == Int.max ? sinceQuiet : sinceQuiet + samples.count
+      if !loud && level >= gateDb - quietRangeDb && sinceQuiet >= quietEvery {
+        sinceQuiet = 0
+        emit(String(format: "quiet %.1f", level))
+      }
       guard loud else { return }
       // Starts a little before the sound so the first syllable is not cut.
       lastPartial = ""
@@ -253,6 +265,7 @@ final class Listener {
       return
     }
     guard let current = stretch else { return }
+    current.peak = max(current.peak, level)
     if let buffer = convert(samples) { current.feed(buffer, pcm: samples) }
     if current.held {
       emit(String(format: "level %.1f", level))
@@ -264,7 +277,7 @@ final class Listener {
       current.drop()
       stretch = nil
       // Lets main log what was heard when the name did not match (#603).
-      if !lastPartial.isEmpty { emit("closed") }
+      emit(String(format: "closed %.1f", current.peak))
     }
   }
 
