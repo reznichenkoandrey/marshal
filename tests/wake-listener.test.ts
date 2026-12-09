@@ -344,6 +344,45 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     expect(commands).toEqual([]);
   }, 10_000);
 
+  it("apple engine: a quiet voice well above the floor keeps the answer open without new partials (#607)", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "marshal-wake-"));
+    const bin = path.join(dir, "fake-speech");
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+let timer = null;
+let heldAt = 0;
+setTimeout(() => console.log("partial Перевір чи"), 300);
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  if (line === "hold") {
+    heldAt = Date.now();
+    let n = 0;
+    // Floor -70 dB, then a voice at -50 dB (under the absolute -38) for 1.5 s, then quiet.
+    timer = setInterval(() => { n++; console.log(n <= 3 || n > 18 ? "level -70" : "level -50"); }, 100);
+  }
+  if (line === "end") {
+    clearInterval(timer);
+    console.log(Date.now() - heldAt >= 2_000 ? "final Перевір чи CI зелений" : "final Перевір чи");
+  }
+});
+`
+    );
+    chmodSync(bin, 0o755);
+    const listener = new WakeListener({
+      engine: "apple",
+      binPath: bin,
+      transcribe: async () => "",
+      allowed: async () => true,
+      onCommand: () => undefined,
+      onNameOnly: () => undefined,
+      onPhase: () => undefined
+    });
+    listener.start();
+    const answer = await listener.listenForAnswer(5_000);
+    listener.stop();
+    expect(answer).toBe("Перевір чи CI зелений");
+  }, 10_000);
+
   it("apple engine: an answer cancelled mid-capture is null and its words are no command (#551)", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "marshal-wake-"));
     const bin = path.join(dir, "fake-speech");

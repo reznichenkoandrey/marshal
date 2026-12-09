@@ -34,6 +34,7 @@ const MODEL_FILES = ["encoder", "decoder", "joiner"].map((part) => `${part}-epoc
 const KEYWORDS = "▁MAR SH AL @MARSHAL\n";
 // After the name alone, this much quiet means "Маршал" was the whole utterance.
 const NAME_PAUSE_MS = 1_500;
+const FLOOR_MARGIN_DB = 15;
 const DEBUG = process.env.MARSHAL_WAKE_DEBUG !== "0";
 const RESTART_DELAY_MS = 3_000;
 // Dying sooner than this after a start is a crash loop (no mic, broken model): no restart.
@@ -251,6 +252,8 @@ export class WakeListener {
   private heldText = "";
   private heldAt = 0;
   private activityAt = 0;
+  private heldFloor = 0;
+  private heldPeak = -Infinity;
   // After the name alone: the next thing said is the command, no name needed (#433).
   private followUpUntil = 0;
   private followUp = false;
@@ -420,6 +423,8 @@ export class WakeListener {
       this.beginCapture();
       this.heldText = text;
       this.heldAt = this.activityAt = Date.now();
+      this.heldFloor = 0;
+      this.heldPeak = -Infinity;
       this.clipPath = this.deps.speaker?.enabled() ? tempClip() : null;
       this.send(this.clipPath ? `hold ${this.clipPath}` : "hold");
       return;
@@ -447,7 +452,7 @@ export class WakeListener {
     const db = parseMeterLine(line);
     if (db !== null && this.deps.engine === "apple") {
       if (this.heldAt && this.heldEnded(db, Date.now())) {
-        if (DEBUG) console.log(`[wake] end ${JSON.stringify(this.heldText)}`);
+        if (DEBUG) console.log(`[wake] end ${JSON.stringify(this.heldText)} (peak ${this.heldPeak.toFixed(0)} dB, floor ${this.heldFloor.toFixed(0)} dB)`);
         this.heldAt = 0;
         this.send(this.clipPath ? `end ${this.clipPath}` : "end");
       }
@@ -519,7 +524,11 @@ export class WakeListener {
    */
   private heldEnded(db: number, now: number): boolean {
     const { speechDb, silenceMs, maxMs } = endOfSpeechOptions();
-    if (db >= speechDb) this.activityAt = now;
+    this.heldFloor = Math.min(this.heldFloor, db);
+    this.heldPeak = Math.max(this.heldPeak, db);
+    // AirPods put a normal voice under the absolute speechDb, and Apple's partials can lag a second
+    // behind: the answer was cut mid-phrase (#607). Speech is also anything well above this hold's floor.
+    if (db >= Math.min(speechDb, this.heldFloor + FLOOR_MARGIN_DB)) this.activityAt = now;
     if (now - this.heldAt >= maxMs) return true;
     const quietMs = this.followUp || wakeCommand(this.heldText) ? silenceMs : NAME_PAUSE_MS;
     return now - this.activityAt >= quietMs;
