@@ -35,6 +35,7 @@ const KEYWORDS = "▁MAR SH AL @MARSHAL\n";
 // After the name alone, this much quiet means "Маршал" was the whole utterance.
 const NAME_PAUSE_MS = 1_500;
 const FLOOR_MARGIN_DB = 15;
+const PEAK_MARGIN_DB = 20;
 const DEBUG = process.env.MARSHAL_WAKE_DEBUG !== "0";
 const RESTART_DELAY_MS = 3_000;
 // Dying sooner than this after a start is a crash loop (no mic, broken model): no restart.
@@ -527,8 +528,10 @@ export class WakeListener {
     this.heldFloor = Math.min(this.heldFloor, db);
     this.heldPeak = Math.max(this.heldPeak, db);
     // AirPods put a normal voice under the absolute speechDb, and Apple's partials can lag a second
-    // behind: the answer was cut mid-phrase (#607). Speech is also anything well above this hold's floor.
-    if (db >= Math.min(speechDb, this.heldFloor + FLOOR_MARGIN_DB)) this.activityAt = now;
+    // behind: the answer was cut mid-phrase (#607). Speech is also anything well above this hold's floor,
+    // but not talk in the room far under the owner's own peak, which kept a command open 10 s (#608).
+    const relative = Math.max(this.heldFloor + FLOOR_MARGIN_DB, this.heldPeak - PEAK_MARGIN_DB);
+    if (db >= Math.min(speechDb, relative)) this.activityAt = now;
     if (now - this.heldAt >= maxMs) return true;
     const quietMs = this.followUp || wakeCommand(this.heldText) ? silenceMs : NAME_PAUSE_MS;
     return now - this.activityAt >= quietMs;
