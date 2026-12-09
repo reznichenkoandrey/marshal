@@ -48,6 +48,7 @@ import { usesHarbor } from "./claude-code/harbor.ts";
 import { openDesktopSession } from "./claude-code/desktop-session.ts";
 import { hostAppOf, replyRefusal, replyToSession } from "./claude-code/reply.ts";
 import { ClaudeProcessPool } from "./translator/backends/claude-cli-backend.ts";
+import { PLAIN_UKRAINIAN_SYSTEM_PROMPT, plainUkrainian } from "./speech/plain-ukrainian.ts";
 import {
   AGENT_TURN_TIMEOUT_MS,
   confirmWithin,
@@ -328,6 +329,9 @@ let meetingLibrary: MeetingLibrary | null = null;
 let assistantDispatcher: AssistantDispatcher | null = null;
 // Simple voice mode (#522): one warm model process, made on the first command.
 let conversationPool: ClaudeProcessPool | null = null;
+let plainUkrainianPool: ClaudeProcessPool | null = null;
+// A warm haiku rewrites a phrase in ~1 s; a cold one needs Claude Code's startup on top.
+const PLAIN_UKRAINIAN_TIMEOUT_MS = 4_000;
 let voiceConversation: VoiceConversation | null = null;
 let wakeListener: WakeListener | null = null;
 let wakeListenerEngine: WakeEngine | null = null;
@@ -1919,7 +1923,20 @@ function initSpeech(): void {
     () => (isDictating ? "dictation" : isMeetingRecording ? "meeting" : captionsService?.isRunning() ? "captions" : null),
     (speaking) => setAssistantInputs({ speaking }),
     isOnCall,
-    isListening
+    isListening,
+    (text) =>
+      plainUkrainian(text, {
+        ask: (prompt) => {
+          // Subscription haiku, never an API key (owner's rule): billed like the simple voice mode.
+          plainUkrainianPool ??= new ClaudeProcessPool(() => loadSettings().assistantDispatcherModel, PLAIN_UKRAINIAN_SYSTEM_PROMPT, PLAIN_UKRAINIAN_TIMEOUT_MS);
+          return plainUkrainianPool.ask(prompt);
+        },
+        keep: () => [
+          ...(translatorGlossary?.list() ?? []).filter((entry) => !entry.translations.uk).map((entry) => entry.term),
+          ...recallProjects().map((project) => project.name)
+        ],
+        timeoutMs: PLAIN_UKRAINIAN_TIMEOUT_MS
+      })
   );
   handleIpc("marshal:speech-voices", () => speechService!.describeVoices());
   let piperInstall: Promise<{ ok: true } | { ok: false; error: string }> | null = null;
@@ -3614,6 +3631,8 @@ function handleVoiceCommand(text: string): void {
   }
   enableAssistantOnce();
   speechService?.warmUp();
+  // The answer may carry English words; keep the rewrite model warm once it was needed (#615).
+  plainUkrainianPool?.warm();
   const local = matchLocalCommand(text);
   if (local) {
     void answerLocally(text, local);

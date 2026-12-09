@@ -131,7 +131,9 @@ export class SpeechService {
     // Another app holds the mic (#359). Checked once per phrase, not polled.
     private readonly onCall: () => Promise<boolean> = async () => false,
     // Another app plays audio (#599): a phrase that is not an answer waits until it stops.
-    private readonly othersPlaying: () => Promise<boolean> = async () => false
+    private readonly othersPlaying: () => Promise<boolean> = async () => false,
+    // Holos cannot pronounce English: such a Ukrainian phrase is said in plain Ukrainian first (#615).
+    private readonly plainUkrainian: (text: string) => Promise<string> = async (text) => text
   ) {}
 
   isAvailable(): boolean {
@@ -181,12 +183,14 @@ export class SpeechService {
     }
 
     const lang = options.lang ?? detectSpeechLang(trimmed);
-    const spoken = lang === "uk" ? pronounceForUkrainian(trimmed) : trimmed;
+    const engine = chooseSpeechEngine(settings.engine, lang, speechEngineReady(settings.engine));
+    // ponytail: a rewritten phrase may land after a later plain one; add a sequence number if that bites.
+    const plain = lang === "uk" && engine !== "soniox" ? await this.plainUkrainian(trimmed) : trimmed;
+    const spoken = lang === "uk" ? pronounceForUkrainian(plain) : plain;
     const preferred = lang === "uk" ? settings.voiceUk : settings.voiceEn;
     let voice = pickVoice(await this.listVoices(), lang, preferred);
     // A voice installed after the first listing should work without a restart.
     voice ??= pickVoice(await this.listVoices(true), lang, preferred);
-    const engine = chooseSpeechEngine(settings.engine, lang, speechEngineReady(settings.engine));
     if (engine !== "macos") {
       // Soniox says English terms right on its own; the rewrite made phrases longer and stilted (#515).
       const text = engine === "soniox" ? trimmed : spoken;
