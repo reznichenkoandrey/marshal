@@ -37,10 +37,19 @@ export function isOnCall(users: MicUser[], ownPid: number): boolean {
   return users.some((user) => user.pid !== ownPid && user.ppid !== ownPid && !NOT_CALLS.has(user.name.toLowerCase()));
 }
 
+/** Some process outside Marshal plays audio (#599). Marshal's own afplay, say and pcm-player are its direct children. */
+export function isPlayingElsewhere(users: MicUser[], ownPid: number): boolean {
+  return users.some((user) => user.pid !== ownPid && user.ppid !== ownPid);
+}
+
 export type CallPresenceOptions = { binPath?: string; ownPid?: number; now?: () => number };
 
-/** A probe that runs the helper on demand — no poller, no resident process (#281). Unknown = not on a call. */
-export function createCallPresence(options: CallPresenceOptions = {}): () => Promise<boolean> {
+/** Runs the helper on demand — no poller, no resident process (#281). A failed run = false. */
+function createProbe(
+  args: string[],
+  decide: (users: MicUser[], ownPid: number) => boolean,
+  options: CallPresenceOptions
+): () => Promise<boolean> {
   const binPath = options.binPath ?? DEFAULT_BIN;
   const ownPid = options.ownPid ?? process.pid;
   const now = options.now ?? Date.now;
@@ -48,14 +57,24 @@ export function createCallPresence(options: CallPresenceOptions = {}): () => Pro
   return () => {
     if (cached && now() - cached.at < CACHE_MS) return cached.value;
     const value = new Promise<boolean>((resolve) => {
-      execFile(binPath, [], { timeout: TIMEOUT_MS }, (err, stdout) => {
+      execFile(binPath, args, { timeout: TIMEOUT_MS }, (err, stdout) => {
         if (err) console.warn("[presence] mic-users failed:", err.message);
-        resolve(!err && isOnCall(parseMicUsers(stdout), ownPid));
+        resolve(!err && decide(parseMicUsers(stdout), ownPid));
       });
     });
     cached = { at: now(), value };
     return value;
   };
+}
+
+/** Another app holds the mic: the owner is on a call. */
+export function createCallPresence(options: CallPresenceOptions = {}): () => Promise<boolean> {
+  return createProbe([], isOnCall, options);
+}
+
+/** Another app plays audio: the owner is listening to something. */
+export function createListeningPresence(options: CallPresenceOptions = {}): () => Promise<boolean> {
+  return createProbe(["--output"], isPlayingElsewhere, options);
 }
 
 /** Pays the first-exec Gatekeeper check in the background, so the first real probe is fast. */

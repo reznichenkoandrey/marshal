@@ -4,6 +4,8 @@
 // "<pid>\t<ppid>\t<executable name>\t<bundle id>" (names may contain spaces).
 // Marshal reads it to tell whether the owner is on a call (#359): Meet, Zoom,
 // Slack and Telegram all hold the mic open.
+// `--output` lists processes playing audio instead (#599): Marshal waits with
+// a phrase while the owner listens to something.
 // Metadata only — no capture, no microphone permission. macOS 14+ (the
 // process object list); older systems print nothing.
 
@@ -44,13 +46,14 @@ func parentPid(_ pid: pid_t) -> pid_t {
 }
 
 if #available(macOS 14.0, *) {
+  let running = CommandLine.arguments.contains("--output") ? kAudioProcessPropertyIsRunningOutput : kAudioProcessPropertyIsRunningInput
   var addr = address(kAudioHardwarePropertyProcessObjectList)
   var size: UInt32 = 0
   let system = AudioObjectID(kAudioObjectSystemObject)
   if AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 {
     var objects = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
     if AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &objects) == noErr {
-      for object in objects where readScalar(object, kAudioProcessPropertyIsRunningInput, as: UInt32.self) == 1 {
+      for object in objects where readScalar(object, running, as: UInt32.self) == 1 {
         guard let pid = readScalar(object, kAudioProcessPropertyPID, as: pid_t.self) else { continue }
         print("\(pid)\t\(parentPid(pid))\t\(processName(pid))\t\(readBundleId(object))")
       }

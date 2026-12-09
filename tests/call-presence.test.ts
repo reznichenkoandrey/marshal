@@ -4,7 +4,13 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { createCallPresence, isOnCall, parseMicUsers } from "../desktop/presence/call-presence.ts";
+import {
+  createCallPresence,
+  createListeningPresence,
+  isOnCall,
+  isPlayingElsewhere,
+  parseMicUsers
+} from "../desktop/presence/call-presence.ts";
 
 async function stubHelper(body: string): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), "marshal-call-presence-"));
@@ -66,5 +72,19 @@ describe("createCallPresence", () => {
     clock = 5_000;
     await probe();
     expect((await readFile(counter, "utf8")).trim().split("\n")).toHaveLength(2);
+  });
+});
+
+describe("listening presence (#599)", () => {
+  it("ignores Marshal's own playback (afplay, say, pcm-player are its children)", () => {
+    expect(isPlayingElsewhere([{ pid: 300, ppid: 100, name: "afplay", bundleId: "" }], 100)).toBe(false);
+    expect(isPlayingElsewhere([{ pid: 47947, ppid: 46606, name: "Claude Helper", bundleId: "com.anthropic.claudefordesktop.helper" }], 100)).toBe(true);
+    expect(isPlayingElsewhere([], 100)).toBe(false);
+  });
+
+  it("asks the helper for output users", async () => {
+    const bin = await stubHelper('[ "$1" = "--output" ] && printf "700\\t1\\tMusic\\tcom.apple.Music\\n"');
+    expect(await createListeningPresence({ binPath: bin, ownPid: 100 })()).toBe(true);
+    expect(await createCallPresence({ binPath: bin, ownPid: 100 })()).toBe(false);
   });
 });

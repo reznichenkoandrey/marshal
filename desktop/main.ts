@@ -127,7 +127,7 @@ import {
   type Asker
 } from "./claude-code/permission-voice.ts";
 import type { SpokenSessionEvent } from "./claude-code/session-notifier.ts";
-import { createCallPresence, warmUpMicUsers } from "./presence/call-presence.ts";
+import { createCallPresence, createListeningPresence, warmUpMicUsers } from "./presence/call-presence.ts";
 import { CallMonitor } from "./presence/call-policy.ts";
 import { completeOnce } from "./claude-code/answer-summary.ts";
 import {
@@ -275,6 +275,8 @@ let isMeetingRecording = false;
 const SESSIONS_REFRESH_DEBOUNCE_MS = 250;
 // Shared by speech and the open mic (#359, #375): the probe caches its answer for 2 s.
 const isOnCall = createCallPresence();
+// Another app plays audio (#599): speech waits, a session prompt stays in the session.
+const isListening = createListeningPresence();
 // Checked on demand only (tray open, a Claude Code event): no resident poller (#281, #267).
 const callMonitor = new CallMonitor(isOnCall, () => isMeetingRecording || (meetingRecorder?.isRecording() ?? false), offerRecordingForCall);
 let callOfferNotice: Notification | null = null;
@@ -1916,7 +1918,8 @@ function initSpeech(): void {
     // Our own recording or captions; a call in another app is caught by the mic probe (#359).
     () => (isDictating ? "dictation" : isMeetingRecording ? "meeting" : captionsService?.isRunning() ? "captions" : null),
     (speaking) => setAssistantInputs({ speaking }),
-    isOnCall
+    isOnCall,
+    isListening
   );
   handleIpc("marshal:speech-voices", () => speechService!.describeVoices());
   let piperInstall: Promise<{ ok: true } | { ok: false; error: string }> | null = null;
@@ -4001,9 +4004,11 @@ function onUnclearAnswer(answer: string, uk: boolean): void {
 }
 
 /** Why a session's question must not open the mic now; null = the owner is at the Mac and free to answer. */
-function ownerAwayReason(): string | null {
+async function ownerAwayReason(): Promise<string | null> {
   if (powerMonitor.getSystemIdleTime() > PERMISSION_OWNER_IDLE_S) return "owner away from the Mac";
   if (Date.now() - ownerTalkAt < OWNER_TALK_QUIET_MS) return "owner just talked to Marshal";
+  // A question over a video or a voice message gets lost in both (#599).
+  if (await isListening()) return "owner is listening to audio";
   return null;
 }
 
@@ -4083,7 +4088,7 @@ async function queueVoiceTurn(
   const late = () => answeredOnScreen || Date.now() - startedAt > PERMISSION_DEADLINE_MS;
   const turn = permissionTurn.then(async (): Promise<string> => {
     if (late() || assistantInputs.asleep) return voiceLog("session prompt not asked: answered, too late or asleep", "");
-    const away = ownerAwayReason();
+    const away = await ownerAwayReason();
     if (away) return voiceLog(`session prompt not asked: ${away}`, "");
     if (await sessionInFront(sessionId)) return voiceLog("session prompt not asked: it is open in front of the owner", "");
     // Project first, then a short label of the work (#544, #589); a title or a slug is never said.
@@ -4294,7 +4299,7 @@ function speakSessionEvent(event: SpokenSessionEvent): void {
       // "що саме?" needs the whole question, not the short one said aloud.
       noteSpoken(brief === question ? text : `${text} (full question: ${question})`);
       // Marshal asked, so the answer needs no name: "так, зроби" went unheard (#553).
-      const skip = ownerAwayReason();
+      const skip = await ownerAwayReason();
       if (skip) return voiceLog(`no mic for the closing question: ${skip}`, undefined);
       if (!closingMicAllowed(closingMicStreak, ownerTalkAt)) return voiceLog("no mic for the closing question: the last two went unanswered", undefined);
       const answer = await listenAfterSpeech(() => !asking());
