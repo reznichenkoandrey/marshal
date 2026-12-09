@@ -9,7 +9,7 @@
 
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, promises as fs, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, promises as fs, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
@@ -146,6 +146,27 @@ const SHORT_PHRASE_WORDS = 3;
 export function holosSpeedForRate(rate: unknown, text = ""): number {
   const pace = text && wordCount(text) <= SHORT_PHRASE_WORDS ? SHORT_PHRASE_PACE : HOLOS_PACE;
   return Math.round((normalizeSpeechRate(rate) / DEFAULT_SPEECH_RATE) * pace * 100) / 100;
+}
+
+/**
+ * WAV file for a short phrase («Слухаю.», «Передаю.»), or null for a longer one. A cached phrase plays
+ * without starting Holos, so the wake acknowledgment does not wait for a cold start (#610).
+ */
+// ponytail: never pruned; short phrases are a small set of ~100 KB files, add an LRU if the folder grows.
+export function holosCacheFile(paths: HolosPaths, text: string, voice: string, speed: number): string | null {
+  const phrase = text.trim();
+  if (!phrase || wordCount(phrase) > SHORT_PHRASE_WORDS) return null;
+  let voiceStamp = "";
+  try {
+    voiceStamp = String(statSync(voice).mtimeMs);
+  } catch {
+    // A preset voice is a name, not a file.
+  }
+  const key = createHash("sha256")
+    .update(JSON.stringify([phrase, voice, voiceStamp, speed, HOLOS_SERVER_SCRIPT]))
+    .digest("hex")
+    .slice(0, 32);
+  return path.join(paths.root, "phrase-cache", `${key}.wav`);
 }
 
 const CLAUSE_PAUSE_S: Readonly<Record<string, number>> = {
@@ -392,14 +413,26 @@ export class HolosServer {
       .catch((err: unknown) => console.warn("[holos] warm-up failed:", err instanceof Error ? err.message : err));
   }
 
-  synthesize(text: string, voice: string, rate: unknown, wavPath: string): Promise<void> {
-    return this.request({
-      text,
-      clauses: holosClauses(text),
-      voice: resolveHolosVoice(voice, this.paths),
-      speed: holosSpeedForRate(rate, text),
-      out: wavPath
-    });
+  async synthesize(text: string, voice: string, rate: unknown, wavPath: string): Promise<void> {
+    const resolved = resolveHolosVoice(voice, this.paths);
+    const speed = holosSpeedForRate(rate, text);
+    const cached = holosCacheFile(this.paths, text, resolved, speed);
+    if (cached) {
+      try {
+        await fs.copyFile(cached, wavPath);
+        return;
+      } catch {
+        // Not rendered yet: synthesize once and keep it.
+      }
+    }
+    await this.request({ text, clauses: holosClauses(text), voice: resolved, speed, out: wavPath });
+    if (!cached) return;
+    const tmp = `${cached}.${process.pid}.tmp`;
+    await fs
+      .mkdir(path.dirname(cached), { recursive: true })
+      .then(() => fs.copyFile(wavPath, tmp))
+      .then(() => fs.rename(tmp, cached))
+      .catch((err: unknown) => console.warn("[holos] phrase cache write failed:", err instanceof Error ? err.message : err));
   }
 
   async cloneVoice(recording: string): Promise<string> {
