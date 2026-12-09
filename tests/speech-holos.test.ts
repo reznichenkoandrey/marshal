@@ -8,6 +8,8 @@ import {
   HOLOS_REQUIREMENTS,
   HOLOS_REVISION,
   HOLOS_SERVER_SCRIPT,
+  HolosServer,
+  holosCacheFile,
   holosEnv,
   holosPaths,
   holosClauses,
@@ -151,5 +153,28 @@ describe("Holos helpers", () => {
     expect(frontend).toHaveLength(2);
     for (const line of frontend) expect(line).toMatch(/\/archive\/[0-9a-f]{40}\.tar\.gz$/);
     expect(HOLOS_SERVER_SCRIPT).toContain(`REVISION = "${HOLOS_REVISION}"`);
+  });
+});
+
+describe("Holos short phrase cache (#610)", () => {
+  it("caches only short phrases, keyed by voice and speed", () => {
+    const paths = holosPaths(installedRoot(["Speaker_0"]));
+    const short = holosCacheFile(paths, "Слухаю.", "Speaker_0", 1.15);
+    expect(short).toMatch(/phrase-cache\/[0-9a-f]{32}\.wav$/);
+    expect(holosCacheFile(paths, "Слухаю.", "Speaker_1", 1.15)).not.toBe(short);
+    expect(holosCacheFile(paths, "Слухаю.", "Speaker_0", 1)).not.toBe(short);
+    expect(holosCacheFile(paths, "Це фраза з п'яти слів.", "Speaker_0", 0.85)).toBeNull();
+  });
+
+  it("plays a cached phrase without starting Holos", async () => {
+    const paths = holosPaths(installedRoot(["Speaker_0"]));
+    const cached = holosCacheFile(paths, "Слухаю.", "Speaker_0", 1.15)!;
+    mkdirSync(path.dirname(cached), { recursive: true });
+    writeFileSync(cached, "RIFF-cached");
+    const out = path.join(paths.root, "out.wav");
+    const server = new HolosServer(paths);
+    await server.synthesize("Слухаю.", "Speaker_0", undefined, out);
+    expect(readFileSync(out, "utf8")).toBe("RIFF-cached");
+    expect(server.isRunning()).toBe(false);
   });
 });
