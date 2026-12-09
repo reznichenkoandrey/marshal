@@ -383,6 +383,45 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     expect(answer).toBe("Перевір чи CI зелений");
   }, 10_000);
 
+  it("apple engine: room talk far under the owner's peak does not keep a command open (#608)", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "marshal-wake-"));
+    const bin = path.join(dir, "fake-speech");
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+let timer = null;
+let heldAt = 0;
+setTimeout(() => console.log("partial Котра година"), 300);
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  if (line === "hold") {
+    heldAt = Date.now();
+    let n = 0;
+    // Floor -79, owner at -33 for 0.5 s, then room talk at -58 for the rest.
+    timer = setInterval(() => { n++; console.log(n <= 2 ? "level -79" : n <= 7 ? "level -33" : "level -58"); }, 100);
+  }
+  if (line === "end") {
+    clearInterval(timer);
+    console.log(Date.now() - heldAt < 2_500 ? "final Котра година" : "final too long");
+  }
+});
+`
+    );
+    chmodSync(bin, 0o755);
+    const listener = new WakeListener({
+      engine: "apple",
+      binPath: bin,
+      transcribe: async () => "",
+      allowed: async () => true,
+      onCommand: () => undefined,
+      onNameOnly: () => undefined,
+      onPhase: () => undefined
+    });
+    listener.start();
+    const answer = await listener.listenForAnswer(8_000);
+    listener.stop();
+    expect(answer).toBe("Котра година");
+  }, 15_000);
+
   it("apple engine: an answer cancelled mid-capture is null and its words are no command (#551)", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "marshal-wake-"));
     const bin = path.join(dir, "fake-speech");
