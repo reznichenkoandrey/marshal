@@ -357,6 +357,16 @@ export class SpeechQueue<T extends SpeechItem = SpeechItem> {
     return this.items.length !== before;
   }
 
+  peek(): T | undefined {
+    return this.items[0];
+  }
+
+  /** Takes the first item that matches, keeping the order of the rest. */
+  takeWhere(match: (item: T) => boolean): T | undefined {
+    const index = this.items.findIndex(match);
+    return index === -1 ? undefined : this.items.splice(index, 1)[0];
+  }
+
   take(): T | undefined {
     return this.items.shift();
   }

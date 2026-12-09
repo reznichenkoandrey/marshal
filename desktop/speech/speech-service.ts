@@ -39,6 +39,10 @@ const CUE_VOLUME = "0.5";
 const GATE_POLL_MS = 250;
 // The wake helper transcribes ~1 s behind the audio, so a finished phrase can still echo in it.
 const ECHO_TAIL_MS = 3_000;
+// "Another app plays audio" is re-checked at most this often while a phrase waits on it (#599).
+const LISTENING_FRESH_MS = 1_000;
+// A phrase that waited this long for the owner to stop listening is stale; the notification stays.
+const LISTENING_STALE_MS = 3 * 60_000;
 
 export type SpeechSettings = {
   enabled: boolean;
@@ -84,7 +88,7 @@ export function speechEngineReady(engine: SpeechEngine): boolean {
  * `voice` is the `say` voice; empty when only another engine can speak the
  * phrase (no fallback then). `sayText` is what `say` reads if that engine fails.
  */
-type QueuedPhrase = SpeechItem & { voice: string; engine: SpeechEngine; sayText: string };
+type QueuedPhrase = SpeechItem & { voice: string; engine: SpeechEngine; sayText: string; force: boolean; queuedAt: number };
 
 type Playback = {
   phrase: QueuedPhrase;
@@ -116,6 +120,8 @@ export class SpeechService {
   private readonly holos = new HolosServer();
   private readonly soniox = new SonioxTts();
   private readonly quietWaiters: Array<() => void> = [];
+  private listening: { at: number; value: boolean } | null = null;
+  private listeningProbe = false;
 
   constructor(
     private readonly settings: () => SpeechSettings,
@@ -123,7 +129,9 @@ export class SpeechService {
     // The assistant home shows "speaking" from this (#308).
     private readonly onSpeakingChange: (speaking: boolean) => void = () => {},
     // Another app holds the mic (#359). Checked once per phrase, not polled.
-    private readonly onCall: () => Promise<boolean> = async () => false
+    private readonly onCall: () => Promise<boolean> = async () => false,
+    // Another app plays audio (#599): a phrase that is not an answer waits until it stops.
+    private readonly othersPlaying: () => Promise<boolean> = async () => false
   ) {}
 
   isAvailable(): boolean {
@@ -182,13 +190,13 @@ export class SpeechService {
     if (engine !== "macos") {
       // Soniox says English terms right on its own; the rewrite made phrases longer and stilted (#515).
       const text = engine === "soniox" ? trimmed : spoken;
-      this.queue.enqueue({ text, sayText: spoken, lang, key: options.key, voice: voice?.name ?? "", engine });
+      this.queue.enqueue({ text, sayText: spoken, lang, key: options.key, voice: voice?.name ?? "", engine, force: options.force === true, queuedAt: Date.now() });
       this.pump();
       return { ok: true, lang, voice: engineLabel(engine, settings.holosVoice) };
     }
     if (!voice) return { ok: false, lang, error: lang === "uk" ? NO_UK_VOICE_MESSAGE : NO_EN_VOICE_MESSAGE };
 
-    this.queue.enqueue({ text: spoken, sayText: spoken, lang, key: options.key, voice: voice.name, engine });
+    this.queue.enqueue({ text: spoken, sayText: spoken, lang, key: options.key, voice: voice.name, engine, force: options.force === true, queuedAt: Date.now() });
     this.pump();
     return { ok: true, lang, voice: voice.name };
   }
@@ -308,7 +316,8 @@ export class SpeechService {
       if (DEBUG) console.log(`[speech] waiting: ${blocked}`);
       return;
     }
-    const phrase = this.queue.take();
+    // An answer to the owner's own command does not queue behind a phrase that waits for the audio to stop.
+    const phrase = this.waitsForListening() ? this.queue.takeWhere((item) => item.force) : this.queue.take();
     if (!phrase) return;
     const entry: Playback = { phrase, child: null, requeue: false, cut: false };
     this.current = entry;
@@ -468,6 +477,37 @@ export class SpeechService {
         done(code === 0 || signal ? undefined : stderr.trim().split("\n").pop() || `exit ${code}`)
       );
     });
+  }
+
+  /**
+   * True while the next phrase must wait: the owner listens to another app (#599).
+   * A forced phrase (an answer to the owner's own command, a test) never waits.
+   * The gate timer re-runs pump, so the probe repeats only while a phrase waits.
+   */
+  private waitsForListening(): boolean {
+    const next = this.queue.peek();
+    if (!next || next.force) return false;
+    const now = Date.now();
+    if (!this.listening || now - this.listening.at >= LISTENING_FRESH_MS) {
+      if (!this.listeningProbe) {
+        this.listeningProbe = true;
+        void this.othersPlaying().then((value) => {
+          this.listeningProbe = false;
+          if (DEBUG && value !== (this.listening?.value ?? false)) {
+            console.log(value ? "[speech] waiting: another app plays audio" : "[speech] other audio stopped");
+          }
+          this.listening = { at: Date.now(), value };
+          if (!this.current) this.pump();
+        });
+      }
+      return true;
+    }
+    if (!this.listening.value) return false;
+    if (now - next.queuedAt > LISTENING_STALE_MS) {
+      this.queue.take();
+      if (DEBUG) console.log(`[speech] dropped, owner listening too long: ${JSON.stringify(next.text)}`);
+    }
+    return true;
   }
 
   private startGate(): void {
