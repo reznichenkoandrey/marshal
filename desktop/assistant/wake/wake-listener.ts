@@ -430,10 +430,18 @@ export class WakeListener {
       this.send(this.clipPath ? `hold ${this.clipPath}` : "hold");
       return;
     }
-    if (line === "closed") {
+    if (line === "closed" || line.startsWith("closed ")) {
       // What Apple heard when the name did not match: the only trace of a missed «Маршал» (#603).
-      if (DEBUG && this.unmatched) console.log(`[wake] not a command ${JSON.stringify(this.unmatched)}`);
+      // An empty one is sound Apple made no words of (#612).
+      const peak = line.slice("closed".length).trim();
+      const level = peak ? ` (peak ${Math.round(Number(peak))} dB)` : "";
+      if (DEBUG) console.log(this.unmatched ? `[wake] not a command ${JSON.stringify(this.unmatched)}${level}` : `[wake] no words${level}`);
       this.unmatched = "";
+      return;
+    }
+    if (line.startsWith("quiet ")) {
+      // Too quiet to open a stretch: a «Маршал» said far from the mic ends here (#612).
+      if (DEBUG) console.log(`[wake] sound under the gate (${Math.round(Number(line.slice(6)))} dB)`);
       return;
     }
     if (line === "final" || line.startsWith("final ")) {
