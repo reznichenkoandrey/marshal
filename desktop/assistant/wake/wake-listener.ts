@@ -254,6 +254,7 @@ export class WakeListener {
   // After the name alone: the next thing said is the command, no name needed (#433).
   private followUpUntil = 0;
   private followUp = false;
+  private unmatched = "";
   private answer: ((text: string | null) => void) | null = null;
   // apple engine: where the helper writes the held stretch's audio for the speaker check (#287).
   private clipPath: string | null = null;
@@ -408,7 +409,11 @@ export class WakeListener {
       }
       // The apple helper's running text: the name at the start of a sentence holds the stretch open.
       const followUp = Date.now() < this.followUpUntil && text.trim() !== "";
-      if (!followUp && wakeCommand(text) === null) return;
+      if (!followUp && wakeCommand(text) === null) {
+        this.unmatched = text;
+        return;
+      }
+      this.unmatched = "";
       if (DEBUG) console.log(`[wake] ${followUp ? "follow-up" : "candidate"} ${JSON.stringify(text)}`);
       this.followUpUntil = 0;
       this.followUp = followUp;
@@ -417,6 +422,12 @@ export class WakeListener {
       this.heldAt = this.activityAt = Date.now();
       this.clipPath = this.deps.speaker?.enabled() ? tempClip() : null;
       this.send(this.clipPath ? `hold ${this.clipPath}` : "hold");
+      return;
+    }
+    if (line === "closed") {
+      // What Apple heard when the name did not match: the only trace of a missed «Маршал» (#603).
+      if (DEBUG && this.unmatched) console.log(`[wake] not a command ${JSON.stringify(this.unmatched)}`);
+      this.unmatched = "";
       return;
     }
     if (line === "final" || line.startsWith("final ")) {
