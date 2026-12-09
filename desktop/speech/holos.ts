@@ -9,7 +9,7 @@
 
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, promises as fs, readFileSync, readdirSync } from "node:fs";
+import { createWriteStream, existsSync, promises as fs, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
@@ -134,9 +134,55 @@ export function resolveHolosVoice(name: string, paths = holosPaths()): string {
   return path.dirname(file) === paths.voicesDir && existsSync(file) ? file : trimmed;
 }
 
-/** `say -r` words per minute → Holos speed (larger = faster); the default rate keeps the voice's pace. */
+// At its own pace Holos rushes and swallows word ends; 0.85 was the clearest
+// in the A/B with the owner's cloned voice (#598).
+const HOLOS_PACE = 0.85;
+
+/** `say -r` words per minute → Holos speed (larger = faster); the default rate gives HOLOS_PACE. */
 export function holosSpeedForRate(rate: unknown): number {
-  return Math.round((normalizeSpeechRate(rate) / DEFAULT_SPEECH_RATE) * 100) / 100;
+  return Math.round((normalizeSpeechRate(rate) / DEFAULT_SPEECH_RATE) * HOLOS_PACE * 100) / 100;
+}
+
+const CLAUSE_PAUSE_S: Readonly<Record<string, number>> = {
+  ",": 0.18, ";": 0.25, ":": 0.25, "—": 0.22, ".": 0.4, "!": 0.4, "?": 0.45, "…": 0.45
+};
+const CLOSERS = /[»”")']+$/;
+const MIN_CLAUSE_WORDS = 3;
+
+export type HolosClause = { text: string; pause: number };
+
+const wordCount = (text: string): number => text.split(/\s+/).filter(Boolean).length;
+const clausePause = (text: string): number => CLAUSE_PAUSE_S[text.replace(CLOSERS, "").slice(-1)] ?? 0;
+
+/**
+ * Splits a phrase after punctuation into clauses Holos synthesizes one by one,
+ * with silence after each (#598): one long call reads a sentence in one breath.
+ * Nothing is split inside «…», and a clause under three words joins its
+ * neighbour: alone, «Так,» or «Що далі —» came out garbled.
+ */
+export function holosClauses(text: string): HolosClause[] {
+  const pieces: string[] = [];
+  let start = 0;
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "«") depth++;
+    else if (text[i] === "»" && depth > 0) depth--;
+    if (depth === 0 && text[i + 1] === " " && clausePause(text.slice(0, i + 1)) > 0) {
+      pieces.push(text.slice(start, i + 1).trim());
+      start = i + 1;
+    }
+  }
+  pieces.push(text.slice(start).trim());
+  const merged: string[] = [];
+  for (const piece of pieces.filter(Boolean)) {
+    if (merged.length > 0 && wordCount(merged[merged.length - 1]) < MIN_CLAUSE_WORDS) merged[merged.length - 1] += ` ${piece}`;
+    else merged.push(piece);
+  }
+  if (merged.length > 1 && wordCount(merged[merged.length - 1]) < MIN_CLAUSE_WORDS) {
+    const last = merged.pop()!;
+    merged[merged.length - 1] += ` ${last}`;
+  }
+  return merged.map((clause) => ({ text: clause, pause: clausePause(clause) }));
 }
 
 export function holosEnv(paths: HolosPaths, offline: boolean): NodeJS.ProcessEnv {
@@ -216,8 +262,12 @@ def main():
                 voice = request.get("voice") or None
                 if voice and voice.endswith(".npy"):
                     voice = np.load(voice, allow_pickle=False)
-                audio = tts.generate(ipa(stressify(request["text"])), voice=voice, speed=float(request.get("speed", 1.0)))
-                sf.write(request["out"], np.asarray(audio).squeeze(), tts.sample_rate)
+                speed = float(request.get("speed", 1.0))
+                audio = []
+                for clause in request.get("clauses") or [{"text": request["text"], "pause": 0}]:
+                    audio.append(np.asarray(tts.generate(ipa(stressify(clause["text"])), voice=voice, speed=speed), dtype=np.float32).squeeze())
+                    audio.append(np.zeros(int(float(clause.get("pause", 0)) * tts.sample_rate), dtype=np.float32))
+                sf.write(request["out"], np.concatenate(audio), tts.sample_rate)
             send({"id": request_id, "ok": True})
         except Exception as error:
             send({"id": request_id, "error": type(error).__name__ + ": " + str(error)})
@@ -299,6 +349,13 @@ export async function installHolos(options: { fetchImpl?: typeof fetch; signal?:
   return listHolosVoices(paths);
 }
 
+/** The script is written at install; an update to it reaches existing installs on the next server start. */
+export function refreshHolosScript(paths: HolosPaths): boolean {
+  if (readFileSync(paths.script, "utf8") === HOLOS_SERVER_SCRIPT) return false;
+  writeFileSync(paths.script, HOLOS_SERVER_SCRIPT, "utf8");
+  return true;
+}
+
 type Pending = { resolve: () => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 
 /**
@@ -330,7 +387,13 @@ export class HolosServer {
   }
 
   synthesize(text: string, voice: string, rate: unknown, wavPath: string): Promise<void> {
-    return this.request({ text, voice: resolveHolosVoice(voice, this.paths), speed: holosSpeedForRate(rate), out: wavPath });
+    return this.request({
+      text,
+      clauses: holosClauses(text),
+      voice: resolveHolosVoice(voice, this.paths),
+      speed: holosSpeedForRate(rate),
+      out: wavPath
+    });
   }
 
   async cloneVoice(recording: string): Promise<string> {
@@ -382,6 +445,11 @@ export class HolosServer {
     if (this.child) return Promise.resolve(this.child);
     if (this.starting) return this.starting;
     if (!isHolosInstalled(this.paths)) return Promise.reject(new Error("Holos is not installed"));
+    try {
+      refreshHolosScript(this.paths);
+    } catch (err) {
+      return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+    }
     const starting = new Promise<ChildProcess>((resolve, reject) => {
       const child = spawn(this.paths.python, ["-I", this.paths.script], {
         cwd: this.paths.root,

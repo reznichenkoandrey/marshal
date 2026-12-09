@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -10,9 +10,11 @@ import {
   HOLOS_SERVER_SCRIPT,
   holosEnv,
   holosPaths,
+  holosClauses,
   holosSpeedForRate,
   isHolosInstalled,
   listHolosVoices,
+  refreshHolosScript,
   resolveHolosVoice,
   voiceNameFromFile
 } from "../desktop/speech/holos.ts";
@@ -80,10 +82,55 @@ describe("Holos helpers", () => {
     expect(voiceNameFromFile("/x/../.wav")).toBe("voice");
   });
 
-  it("maps the say rate to Holos speed (faster = larger)", () => {
-    expect(holosSpeedForRate(190)).toBe(1);
-    expect(holosSpeedForRate(285)).toBe(1.5);
-    expect(holosSpeedForRate("junk")).toBe(1);
+  it("maps the say rate to Holos speed (faster = larger), a bit slower than the model's own pace", () => {
+    expect(holosSpeedForRate(190)).toBe(0.85);
+    expect(holosSpeedForRate(285)).toBe(1.27);
+    expect(holosSpeedForRate("junk")).toBe(0.85);
+  });
+
+  it("splits a phrase into clauses with a pause after each mark", () => {
+    expect(holosClauses("Тести пройшли, PR відкритий. Мерджимо чи спершу подивишся?")).toEqual([
+      { text: "Тести пройшли, PR відкритий.", pause: 0.4 },
+      { text: "Мерджимо чи спершу подивишся?", pause: 0.45 }
+    ]);
+    expect(holosClauses("У проєкті marshal сесія чекає дозволу: запушити зміни у гілку")).toEqual([
+      { text: "У проєкті marshal сесія чекає дозволу:", pause: 0.25 },
+      { text: "запушити зміни у гілку", pause: 0 }
+    ]);
+  });
+
+  it("joins a clause under three words to its neighbour", () => {
+    expect(holosClauses("Так, мерджи. Що далі — тести чи реліз?")).toEqual([
+      { text: "Так, мерджи. Що далі —", pause: 0.22 },
+      { text: "тести чи реліз?", pause: 0.45 }
+    ]);
+    expect(holosClauses("Сесія закінчила роботу над тестами. Готово.")).toEqual([
+      { text: "Сесія закінчила роботу над тестами. Готово.", pause: 0.4 }
+    ]);
+  });
+
+  it("never splits inside «…» quotes and reads the mark before a closing quote", () => {
+    expect(holosClauses("Сесія «Аудит, нічні метрики, звіт» питає дозволу. Дозволити це зараз?")).toEqual([
+      { text: "Сесія «Аудит, нічні метрики, звіт» питає дозволу.", pause: 0.4 },
+      { text: "Дозволити це зараз?", pause: 0.45 }
+    ]);
+    expect(holosClauses("Він сказав «почнемо з тестів.» Далі буде реліз")).toEqual([
+      { text: "Він сказав «почнемо з тестів.»", pause: 0.4 },
+      { text: "Далі буде реліз", pause: 0 }
+    ]);
+  });
+
+  it("keeps a phrase without marks whole and drops empty input", () => {
+    expect(holosClauses("Слухаю")).toEqual([{ text: "Слухаю", pause: 0 }]);
+    expect(holosClauses("  ")).toEqual([]);
+  });
+
+  it("rewrites an outdated server script on start and leaves a current one alone", () => {
+    const paths = holosPaths(installedRoot(["Speaker_0"]));
+    expect(refreshHolosScript(paths)).toBe(false);
+    writeFileSync(paths.script, "old");
+    expect(refreshHolosScript(paths)).toBe(true);
+    expect(readFileSync(paths.script, "utf8")).toBe(HOLOS_SERVER_SCRIPT);
   });
 
   it("runs offline with every cache inside the install dir", () => {
