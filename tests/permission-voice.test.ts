@@ -162,6 +162,12 @@ describe("voiceQuestions", () => {
     expect(isVoicePermission(request("ExitPlanMode", {}))).toBe(false);
     expect(isVoicePermission(request("Bash", { command: "ls" }))).toBe(true);
   });
+
+  it("leaves Claude desktop's own tools to the session", () => {
+    expect(isVoicePermission(request("mcp__ccd_session__start_session", { title: "Fix CI" }))).toBe(false);
+    expect(isVoicePermission(request("mcp__ccd_settings__set_setting", {}))).toBe(false);
+    expect(isVoicePermission(request("mcp__github__create_issue", {}))).toBe(true);
+  });
 });
 
 describe("describeQuestion", () => {
