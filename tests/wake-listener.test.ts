@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { selfEcho, stopPhrase, wakeCommand, wakeContextLine, WakeListener, wakeMode } from "../desktop/assistant/wake/wake-listener.ts";
 
@@ -344,6 +344,45 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     expect(commands).toEqual([]);
   }, 10_000);
 
+  it("apple engine: a quiet voice well above the floor keeps the answer open without new partials (#607)", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "marshal-wake-"));
+    const bin = path.join(dir, "fake-speech");
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+let timer = null;
+let heldAt = 0;
+setTimeout(() => console.log("partial Перевір чи"), 300);
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  if (line === "hold") {
+    heldAt = Date.now();
+    let n = 0;
+    // Floor -70 dB, then a voice at -50 dB (under the absolute -38) for 1.5 s, then quiet.
+    timer = setInterval(() => { n++; console.log(n <= 3 || n > 18 ? "level -70" : "level -50"); }, 100);
+  }
+  if (line === "end") {
+    clearInterval(timer);
+    console.log(Date.now() - heldAt >= 2_000 ? "final Перевір чи CI зелений" : "final Перевір чи");
+  }
+});
+`
+    );
+    chmodSync(bin, 0o755);
+    const listener = new WakeListener({
+      engine: "apple",
+      binPath: bin,
+      transcribe: async () => "",
+      allowed: async () => true,
+      onCommand: () => undefined,
+      onNameOnly: () => undefined,
+      onPhase: () => undefined
+    });
+    listener.start();
+    const answer = await listener.listenForAnswer(5_000);
+    listener.stop();
+    expect(answer).toBe("Перевір чи CI зелений");
+  }, 10_000);
+
   it("apple engine: an answer cancelled mid-capture is null and its words are no command (#551)", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "marshal-wake-"));
     const bin = path.join(dir, "fake-speech");
@@ -400,6 +439,46 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     listener.stop();
     expect(answer).toBeNull();
   });
+
+  it("apple engine: logs what was heard when a closed stretch had no name (#603)", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "marshal-wake-"));
+    const bin = path.join(dir, "fake-speech");
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+console.log("ready");
+console.log("partial Марш");
+console.log("partial Маршрутка їде");
+console.log("closed");
+console.log("closed");
+setInterval(() => undefined, 1000);
+`
+    );
+    chmodSync(bin, 0o755);
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const listener = new WakeListener({
+          engine: "apple",
+          binPath: bin,
+          transcribe: async () => "",
+          allowed: async () => true,
+          onCommand: (text) => reject(new Error(`command: ${text}`)),
+          onNameOnly: () => reject(new Error("name only")),
+          onPhase: () => undefined
+        });
+        listener.start();
+        setTimeout(() => {
+          listener.stop();
+          resolve();
+        }, 1_500);
+      });
+      const lines = log.mock.calls.map((call) => String(call[0])).filter((line) => line.includes("not a command"));
+      expect(lines).toEqual(['[wake] not a command "Маршрутка їде"']);
+    } finally {
+      log.mockRestore();
+    }
+  }, 10_000);
 
   it("apple engine: while Marshal speaks only a stop phrase stops it, other talk is dropped (#576)", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "marshal-wake-"));

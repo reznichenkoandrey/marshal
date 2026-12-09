@@ -137,10 +137,15 @@ export function resolveHolosVoice(name: string, paths = holosPaths()): string {
 // At its own pace Holos rushes and swallows word ends; 0.85 was the clearest
 // in the A/B with the owner's cloned voice (#598).
 const HOLOS_PACE = 0.85;
+// Slowed down, a phrase of one to three words drags and loses its first sound:
+// «Передаю.» came out «Мередаю.» every time at 0.85 and clean at 1.15 (#603).
+const SHORT_PHRASE_PACE = 1.15;
+const SHORT_PHRASE_WORDS = 3;
 
 /** `say -r` words per minute → Holos speed (larger = faster); the default rate gives HOLOS_PACE. */
-export function holosSpeedForRate(rate: unknown): number {
-  return Math.round((normalizeSpeechRate(rate) / DEFAULT_SPEECH_RATE) * HOLOS_PACE * 100) / 100;
+export function holosSpeedForRate(rate: unknown, text = ""): number {
+  const pace = text && wordCount(text) <= SHORT_PHRASE_WORDS ? SHORT_PHRASE_PACE : HOLOS_PACE;
+  return Math.round((normalizeSpeechRate(rate) / DEFAULT_SPEECH_RATE) * pace * 100) / 100;
 }
 
 const CLAUSE_PAUSE_S: Readonly<Record<string, number>> = {
@@ -182,7 +187,8 @@ export function holosClauses(text: string): HolosClause[] {
     const last = merged.pop()!;
     merged[merged.length - 1] += ` ${last}`;
   }
-  return merged.map((clause) => ({ text: clause, pause: clausePause(clause) }));
+  // Silence after the last clause only delays the end of the phrase.
+  return merged.map((clause, i) => ({ text: clause, pause: i === merged.length - 1 ? 0 : clausePause(clause) }));
 }
 
 export function holosEnv(paths: HolosPaths, offline: boolean): NodeJS.ProcessEnv {
@@ -391,7 +397,7 @@ export class HolosServer {
       text,
       clauses: holosClauses(text),
       voice: resolveHolosVoice(voice, this.paths),
-      speed: holosSpeedForRate(rate),
+      speed: holosSpeedForRate(rate, text),
       out: wavPath
     });
   }

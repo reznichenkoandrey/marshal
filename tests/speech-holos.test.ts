@@ -86,12 +86,16 @@ describe("Holos helpers", () => {
     expect(holosSpeedForRate(190)).toBe(0.85);
     expect(holosSpeedForRate(285)).toBe(1.27);
     expect(holosSpeedForRate("junk")).toBe(0.85);
+    // One to three words at 0.85 lost the first sound: «Передаю.» → «Мередаю.» (#603).
+    expect(holosSpeedForRate(190, "Передаю.")).toBe(1.15);
+    expect(holosSpeedForRate(190, "Бачу, відповів.")).toBe(1.15);
+    expect(holosSpeedForRate(190, "Передаю в сесію зараз.")).toBe(0.85);
   });
 
   it("splits a phrase into clauses with a pause after each mark", () => {
     expect(holosClauses("Тести пройшли, PR відкритий. Мерджимо чи спершу подивишся?")).toEqual([
       { text: "Тести пройшли, PR відкритий.", pause: 0.4 },
-      { text: "Мерджимо чи спершу подивишся?", pause: 0.45 }
+      { text: "Мерджимо чи спершу подивишся?", pause: 0 }
     ]);
     expect(holosClauses("У проєкті marshal сесія чекає дозволу: запушити зміни у гілку")).toEqual([
       { text: "У проєкті marshal сесія чекає дозволу:", pause: 0.25 },
@@ -102,17 +106,17 @@ describe("Holos helpers", () => {
   it("joins a clause under three words to its neighbour", () => {
     expect(holosClauses("Так, мерджи. Що далі — тести чи реліз?")).toEqual([
       { text: "Так, мерджи. Що далі —", pause: 0.22 },
-      { text: "тести чи реліз?", pause: 0.45 }
+      { text: "тести чи реліз?", pause: 0 }
     ]);
     expect(holosClauses("Сесія закінчила роботу над тестами. Готово.")).toEqual([
-      { text: "Сесія закінчила роботу над тестами. Готово.", pause: 0.4 }
+      { text: "Сесія закінчила роботу над тестами. Готово.", pause: 0 }
     ]);
   });
 
   it("never splits inside «…» quotes and reads the mark before a closing quote", () => {
     expect(holosClauses("Сесія «Аудит, нічні метрики, звіт» питає дозволу. Дозволити це зараз?")).toEqual([
       { text: "Сесія «Аудит, нічні метрики, звіт» питає дозволу.", pause: 0.4 },
-      { text: "Дозволити це зараз?", pause: 0.45 }
+      { text: "Дозволити це зараз?", pause: 0 }
     ]);
     expect(holosClauses("Він сказав «почнемо з тестів.» Далі буде реліз")).toEqual([
       { text: "Він сказав «почнемо з тестів.»", pause: 0.4 },

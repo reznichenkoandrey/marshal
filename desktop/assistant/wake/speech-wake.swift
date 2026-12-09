@@ -263,6 +263,8 @@ final class Listener {
       closedPcm = current.pcm
       current.drop()
       stretch = nil
+      // Lets main log what was heard when the name did not match (#603).
+      if !lastPartial.isEmpty { emit("closed") }
     }
   }
 
