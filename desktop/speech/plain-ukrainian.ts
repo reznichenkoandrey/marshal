@@ -25,6 +25,8 @@ const LATIN_WORD = /[A-Za-z][A-Za-z0-9]*(?:[-'][A-Za-z0-9]+)*/gu;
 // Spelled letter by letter by pronounceForUkrainian, and that sounds right (AAT → «ей-ей-ті»).
 const ABBREVIATION = /^[A-Z]{2,6}$/u;
 const MAX_GROWTH = 2;
+const NEGATION = /(?<!\p{L})(?:не|ні|ніколи|not|no|never)(?!\p{L})/giu;
+const negations = (text: string): number => text.match(NEGATION)?.length ?? 0;
 
 const knownTerms = new Set(
   Object.keys(SPOKEN_TERMS)
@@ -34,7 +36,8 @@ const knownTerms = new Set(
 
 /** Latin words that would come out mangled: not an abbreviation, a team term or a kept name. */
 export function foreignWords(text: string, keep: readonly string[]): string[] {
-  const kept = new Set(keep.flatMap((term) => term.split(/\s+/u)).map((word) => word.toLowerCase()));
+  // A project folder `funky-rabbit` is spoken as «funky rabbit» (#623).
+  const kept = new Set(keep.flatMap((term) => term.split(/[\s_-]+/u)).map((word) => word.toLowerCase()));
   return (text.match(LATIN_WORD) ?? []).filter(
     (word) => !ABBREVIATION.test(word) && !knownTerms.has(word.toLowerCase()) && !kept.has(word.toLowerCase())
   );
@@ -45,10 +48,12 @@ export function buildPlainUkrainianPrompt(text: string, keep: readonly string[])
   return `${present.length ? `Keep list: ${present.join(", ")}\n` : ""}Phrase: ${text}`;
 }
 
-/** The model's line, or null when it is empty or grew far past the phrase. */
+/** The model's line, or null when it is empty, grew far past the phrase or lost a negation. */
 export function acceptRewrite(original: string, reply: string): string | null {
   const line = reply.trim().split("\n")[0]?.trim().replace(/^["«„]|["»“]$/gu, "").trim() ?? "";
   if (!line || line.length > original.length * MAX_GROWTH + 40) return null;
+  // «так чи не зараз» came back as «так чи зараз»: a flipped question is worse than a mumbled word (#623).
+  if (negations(line) !== negations(original)) return null;
   return line;
 }
 

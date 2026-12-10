@@ -186,6 +186,12 @@ describe("pronounceForUkrainian", () => {
     expect(pronounceForUkrainian("Snoriq готовий")).toBe("Снорік готовий");
   });
 
+  it("reads decimals and size units as words, not «три.шість ГБ» (#622)", () => {
+    expect(pronounceForUkrainian("Qwen3.6, 13.9 ГБ")).toBe("Квен три кома шість, тринадцять кома девʼять гігабайт");
+    expect(pronounceForUkrainian("45,6 GB і 300 МБ")).toBe("сорок пʼять кома шість гігабайт і триста мегабайт");
+    expect(pronounceForUkrainian("Варіанти 1, 2.")).toBe("Варіанти один, два.");
+  });
+
   it("keeps Ukrainian text and inflection suffixes after a hyphen", () => {
     expect(pronounceForUkrainian("Два PR-и чекають")).toBe("Два пі-ар-и чекають");
   });
