@@ -201,8 +201,12 @@ export function permissionHookOutput(decision: PermissionDecision | null): strin
 export const QUESTION_TOOL = "AskUserQuestion";
 const SESSION_ONLY_TOOLS = new Set(["ExitPlanMode"]);
 
+// Claude desktop's own tools (start a session, change a setting) show their own card;
+// "start session in ccd session" said nothing the owner could decide on (#617).
+const APP_TOOL = /^mcp__ccd_/;
+
 export function isVoicePermission(request: PermissionRequest): boolean {
-  return request.toolName !== QUESTION_TOOL && !SESSION_ONLY_TOOLS.has(request.toolName);
+  return request.toolName !== QUESTION_TOOL && !SESSION_ONLY_TOOLS.has(request.toolName) && !APP_TOOL.test(request.toolName);
 }
 
 /** One question of an AskUserQuestion call, as Marshal says it aloud. */
