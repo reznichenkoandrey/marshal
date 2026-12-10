@@ -3972,7 +3972,10 @@ async function askOwner(question: string, cancelled: () => boolean = () => false
   if (!spoken.ok || cancelled()) return null;
   announceToAssistant(question);
   noteSpoken(question);
-  return listenAfterSpeech(cancelled);
+  const answer = await listenAfterSpeech(cancelled);
+  // Nobody listens any more: a question still waiting for other audio would ask into the void (#619).
+  if (answer === null) speechService.drop(ASK_KEY);
+  return answer;
 }
 
 const ANSWERED_POLL_MS = 500;

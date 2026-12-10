@@ -163,10 +163,13 @@ describe("voiceQuestions", () => {
     expect(isVoicePermission(request("Bash", { command: "ls" }))).toBe(true);
   });
 
-  it("leaves Claude desktop's own tools to the session", () => {
-    expect(isVoicePermission(request("mcp__ccd_session__start_session", { title: "Fix CI" }))).toBe(false);
-    expect(isVoicePermission(request("mcp__ccd_settings__set_setting", {}))).toBe(false);
-    expect(isVoicePermission(request("mcp__github__create_issue", {}))).toBe(true);
+  it("asks about Claude desktop's own tools in plain words", () => {
+    expect(isVoicePermission(request("mcp__ccd_session__start_session", { title: "Fix CI" }))).toBe(true);
+    expect(describePermission(snoriq, request("mcp__ccd_session__start_session", { title: "Fix CI" }), "uk")).toBe(
+      "У проєкті Snoriq сесія «Аудит розрахунку нічних метрик» просить дозвіл відкрити нову сесію. Дозволити?"
+    );
+    expect(describePermission(snoriq, request("mcp__ccd_settings__set_setting", {}), "en")).toContain("change a Claude setting");
+    expect(describePermission(snoriq, request("mcp__ccd_host__open_in_editor", {}), "uk")).toContain("скористатися застосунком Claude");
   });
 });
 
