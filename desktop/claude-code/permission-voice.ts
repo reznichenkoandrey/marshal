@@ -116,7 +116,21 @@ const MCP_VERBS: ReadonlyArray<[ReadonlySet<string>, Phrase]> = [
 // Clicking and typing in a browser or an app: what it controls matters, not the gesture.
 const CONTROL_VERBS = new Set(["click", "type", "press", "navigate", "fill", "hover", "drag", "drop", "scroll", "select", "screenshot", "key", "tap", "open", "focus", "batch"]);
 
+// Claude desktop's own tools: "run session in ccd session" said nothing (#617, #619).
+const APP_TOOLS: Readonly<Record<string, Phrase>> = {
+  start_session: ["відкрити нову сесію", "open a new session"],
+  hand_off_to_session: ["передати задачу в нову сесію", "hand the task off to a new session"],
+  dismiss_task: ["прибрати запропоновану задачу", "dismiss a suggested task"],
+  archive_session: ["архівувати сесію", "archive a session"],
+  stop_session: ["зупинити сесію", "stop a session"],
+  delete_session: ["видалити сесію", "delete a session"],
+  send_message: ["надіслати повідомлення в іншу сесію", "message another session"],
+  set_setting: ["змінити налаштування Claude", "change a Claude setting"],
+  set_auto_merge: ["увімкнути auto-merge для PR", "turn on auto-merge for the PR"]
+};
+
 function describeMcp(server: string, tool: string, uk: boolean): string {
+  if (server.startsWith("ccd_")) return (APP_TOOLS[tool] ?? ["скористатися застосунком Claude", "use the Claude app"])[uk ? 0 : 1];
   // plugin_<plugin>_<server>: the server is what the owner knows; UUID ids are unknowable.
   const bare = server.startsWith("plugin_") ? server.split("_").pop() ?? server : server;
   const place = /^[0-9a-f]{8}-/i.test(bare) ? "" : speakableProject(bare);
@@ -201,12 +215,8 @@ export function permissionHookOutput(decision: PermissionDecision | null): strin
 export const QUESTION_TOOL = "AskUserQuestion";
 const SESSION_ONLY_TOOLS = new Set(["ExitPlanMode"]);
 
-// Claude desktop's own tools (start a session, change a setting) show their own card;
-// "start session in ccd session" said nothing the owner could decide on (#617).
-const APP_TOOL = /^mcp__ccd_/;
-
 export function isVoicePermission(request: PermissionRequest): boolean {
-  return request.toolName !== QUESTION_TOOL && !SESSION_ONLY_TOOLS.has(request.toolName) && !APP_TOOL.test(request.toolName);
+  return request.toolName !== QUESTION_TOOL && !SESSION_ONLY_TOOLS.has(request.toolName);
 }
 
 /** One question of an AskUserQuestion call, as Marshal says it aloud. */
