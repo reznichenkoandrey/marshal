@@ -191,7 +191,16 @@ export const SPOKEN_TERMS: Readonly<Record<string, string>> = {
   dashboard: "дешборд",
   cache: "кеш",
   token: "токен",
-  tokens: "токени"
+  tokens: "токени",
+  // Holos mumbles a bare unit abbreviation, Cyrillic ones too (#622).
+  KB: "кілобайт",
+  MB: "мегабайт",
+  GB: "гігабайт",
+  TB: "терабайт",
+  КБ: "кілобайт",
+  МБ: "мегабайт",
+  ГБ: "гігабайт",
+  ТБ: "терабайт"
 };
 
 const LETTER_NAMES: Readonly<Record<string, string>> = {
@@ -273,6 +282,8 @@ export function numberToUkrainian(value: number): string {
 }
 
 const NUMBER = /\d+/g;
+// "3.6" would reach Holos as «три.шість» and get mumbled (#622).
+const DECIMAL_POINT = /(?<=\d)[.,](?=\d)/g;
 const MAX_CARDINAL_DIGITS = 9;
 const speakDigits = (digits: string): string =>
   digits.length > MAX_CARDINAL_DIGITS || (digits.length > 1 && digits[0] === "0")
@@ -293,6 +304,7 @@ export function pronounceForUkrainian(text: string, phones: PhoneLookup = bundle
         const known = phones(word.toLowerCase());
         return known ? englishToCyrillic(word, known) : transliterate(word);
       })
+      .replace(DECIMAL_POINT, " кома ")
       .replace(NUMBER, speakDigits)
   );
 }

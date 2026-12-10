@@ -7,6 +7,7 @@ describe("plain Ukrainian rewrite (#615)", () => {
     expect(foreignWords("PR змерджено, CI зелений, деплой завтра.", [])).toEqual([]);
     expect(foreignWords("У Snoriq все добре, JSON валідний.", ["Snoriq"])).toEqual([]);
     expect(foreignWords("Готово.", [])).toEqual([]);
+    expect(foreignWords("У проєкті funky rabbit сесія питає", ["funky-rabbit"])).toEqual([]);
   });
 
   it("puts only kept terms that occur in the phrase into the prompt", () => {
@@ -18,6 +19,12 @@ describe("plain Ukrainian rewrite (#615)", () => {
     expect(acceptRewrite("Лишився e2e smoke.", "«Лишилась остання перевірка.»\nextra")).toBe("Лишилась остання перевірка.");
     expect(acceptRewrite("Лишився e2e smoke.", "  ")).toBeNull();
     expect(acceptRewrite("smoke", "x".repeat(200))).toBeNull();
+  });
+
+  it("rejects a reply that lost or gained a negation (#623)", () => {
+    expect(acceptRewrite("Відкрити PR — так чи не зараз?", "Відкрити запит — так чи зараз?")).toBeNull();
+    expect(acceptRewrite("Build not green.", "Збірка не зелена.")).toBe("Збірка не зелена.");
+    expect(acceptRewrite("Ready to ship.", "Не готово.")).toBeNull();
   });
 
   it("does not call the model for a phrase without English words", async () => {
