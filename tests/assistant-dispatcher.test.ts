@@ -32,6 +32,7 @@ import {
   withTrustedFolder
 } from "../desktop/assistant/dispatcher-files.ts";
 import { ClaudeHookService, rejectHookRequest } from "../desktop/claude-code/hook-service.ts";
+import { isUnderRoots } from "../desktop/claude-code/context-router.ts";
 import { SessionNotifier, type SpokenSessionEvent } from "../desktop/claude-code/session-notifier.ts";
 import type { ClaudeSession } from "../desktop/claude-code/registry.ts";
 
@@ -113,10 +114,20 @@ describe("dispatcher files", () => {
       session({ name: "marshal-dispatcher", cwd: "/data/assistant/dispatcher/", startedAt: 9 }),
       session({ name: "new", cwd: "/a/new", startedAt: 2, statusUpdatedAt: 5, status: "waiting", waitingFor: "permission prompt", socketPath: "/s/new" })
     ];
-    expect(sessionsForDispatcher(live, "/data/assistant/dispatcher")).toEqual([
+    expect(sessionsForDispatcher(live, "/data/assistant/dispatcher", () => true)).toEqual([
       { name: "new", folder: "new", status: "waiting", waitingFor: "permission prompt", address: "uds:/s/new" },
       { name: "old", folder: "old", status: "idle", waitingFor: null, address: "uds:/s/old" }
     ]);
+  });
+
+  it("lists no session outside the allowed folders (#592)", () => {
+    const live = [
+      session({ name: "marshal", cwd: "/htdocs/marshal" }),
+      session({ name: "NSB-628 audit", cwd: "/work/shop" })
+    ];
+    const readable = (cwd: string) => isUnderRoots(cwd, ["/htdocs"]);
+    expect(sessionsForDispatcher(live, "/data/assistant/dispatcher", readable).map((s) => s.name)).toEqual(["marshal"]);
+    expect(sessionsForDispatcher(live, "/data/assistant/dispatcher", (cwd) => isUnderRoots(cwd, []))).toEqual([]);
   });
 
   it("finds spawn projects by folder name, general first, live folders before roots", () => {
@@ -270,12 +281,21 @@ describe("dispatcher over the hook receiver", () => {
   });
 
   it("answers the real helper script: sessions, say with quotes, do", async () => {
-    const live = [session({ name: "marshal", cwd: "/htdocs/marshal", socketPath: "/s/m" })];
-    const { dispatcher, service, said, actions, inserted, hookDir } = setup(live);
+    const live = [
+      session({ name: "marshal", cwd: "/htdocs/marshal", socketPath: "/s/m" }),
+      session({ name: "shop", sessionId: "w", cwd: "/work/shop", socketPath: "/s/w" })
+    ];
+    const { dispatcher, service, said, actions, inserted, hookDir } = setup(live, {
+      settings: () => ({ model: "haiku", generalDir: "", generalMode: "auto", routingRoots: ["/htdocs"] })
+    });
     await service.start();
     try {
       const sessions = JSON.parse(await helper(hookDir, ["sessions"])) as { address: string }[];
       expect(sessions.map((s) => s.address)).toEqual(["uds:/s/m"]);
+      // Outside the allowed folders (#592): not listed, not read, still reachable by name.
+      expect(await helper(hookDir, ["peek", "shop"])).toBe("Outside the folders Marshal may read.\n");
+      expect(await helper(hookDir, ["reply", "shop", "так"])).toBe("ok\n");
+      inserted.length = 0;
       expect(await helper(hookDir, ["say", "Передав \"marshal\"; $(rm -rf /)"])).toBe("ok\n");
       expect(said).toEqual(["Передав \"marshal\"; $(rm -rf /)"]);
       expect(await helper(hookDir, ["ask", "В якій сесії?"])).toBe("у маршалі\n");

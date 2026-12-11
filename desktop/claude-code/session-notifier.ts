@@ -22,7 +22,7 @@ export type SpokenSessionEvent =
 export type NotifierDeps = {
   notify: (title: string, body: string, onClick: () => void) => void;
   speak?: (event: SpokenSessionEvent) => void;
-  /** The voice is a cloud service under the owner's key (#588): false = nothing of this session is spoken. */
+  /** The voice and the summary model are cloud services under the owner's key (#588, #591): false = nothing of this session is spoken or summarized. */
   speakable?: (cwd: string) => boolean;
   summarize: (text: string) => Promise<string | null>;
   /** The turn answers the owner's voice command (#508): its plain closing paragraph is spoken without a summary. */
@@ -64,13 +64,16 @@ export class SessionNotifier {
       // Read verbatim, a mention of Marshal sounds like Marshal speaking of itself in the third person (#549).
       const verbatim = !MENTIONS_MARSHAL.test(event.lastMessage);
       const direct = verbatim && this.deps.voiceAnswer?.(event.sessionId, name) ? spokenTail(event.lastMessage) : null;
-      const summary = direct ?? (verbatim ? shortAnswer(event.lastMessage) : null) ?? (await this.deps.summarize(event.lastMessage));
+      const local = direct ?? (verbatim ? shortAnswer(event.lastMessage) : null);
+      // The summary model is a cloud provider: a session outside the allowed folders never reaches it (#591).
+      const speakable = this.speakable(event.cwd);
+      const summary = local ?? (speakable ? await this.deps.summarize(event.lastMessage) : null);
       const title = translate(lang, "claude.finished", { name });
       const body = summary ?? translate(lang, "claude.finishedFallback");
       if (shouldHoldNotification(false, (await this.deps.onCall?.()) ?? false)) this.hold(title, body);
       else this.deps.notify(title, body, onClick);
       const question = closingQuestion(event.lastMessage, lang);
-      if (this.speakable(event.cwd)) this.deps.speak?.({ kind: "finished", sessionId: event.sessionId, name, cwd: event.cwd, summary, question });
+      if (speakable) this.deps.speak?.({ kind: "finished", sessionId: event.sessionId, name, cwd: event.cwd, summary, question });
       else {
         if (question !== null) console.log("[voice] closing question not spoken: outside the allowed folders");
         this.deps.speak?.({ kind: "finished", sessionId: event.sessionId, name, cwd: event.cwd, summary: null, question: null, outside: true });

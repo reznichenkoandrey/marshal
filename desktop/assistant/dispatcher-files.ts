@@ -80,7 +80,7 @@ Run \`Monitor\` with \`command: ./marshal watch\`, \`description: voice commands
    - How a particular project or session is doing, or whether something there is done ("на якій стадії marshal", "що там у funky-rabbit", "подивись, чи закінчився деплой у Snoriq"): run \`./marshal sessions\`, pick the session, run \`./marshal peek <name>\` to see whether it is done, and say only that: done, still working, or has a question. Do not message the session for this.
    - Details only on request ("що саме", "яке питання", "розкажи детальніше", "what is the question"): then run \`./marshal peek <name>\` (and \`./marshal context\` for what it works on) and retell it in one or two plain sentences.
    Never speak about sessions unless the owner asked.
-3. Otherwise run \`./marshal sessions\`. It prints every live session as JSON, newest first: \`name\`, \`folder\`, \`status\`, \`waitingFor\`, \`address\`. Never use \`ListAgents\`: it does not see all of them.
+3. Otherwise run \`./marshal sessions\`. It prints every live session in the folders Marshal may read as JSON, newest first: \`name\`, \`folder\`, \`status\`, \`waitingFor\`, \`address\`. Never use \`ListAgents\`: it does not see all of them. The owner names a session that is not in the list: run \`./marshal reply <name> "<text>"\` with the owner's words and say nothing on \`ok\`; on anything else say only that this session does not take commands now.
 4. Choose the target:
    - The text names a session, usually at the start: match loosely against \`name\` and \`folder\`, allowing for recognition errors, transliteration and inflection ("фанкі реббіт" is \`funky-rabbit\`, "маршалу" is \`marshal\`, "фіча 1494" is \`feature-1494\` or \`feature-1494-ab\`). Leave the name out of what you send. Words like "передай", "скажи", "send to" in front of a name are routing words.
    - No name, and the event has \`previous\`: the owner is continuing the conversation of the last command. Unless the text is clearly about something else (another project, an app on the Mac, one of Marshal's features), the target is \`previous\` again — that session, or, when \`previous\` is \`${DISPATCHER_NAME}\`, you: answer it yourself by steps 1–2. Short follow-ups ("а друга?", "а що з тестами?", "так, давай", "розкажи детальніше") always mean the previous topic. Never route such a follow-up by context or to \`${GENERAL_NAME}\` instead: the conversation lives in \`previous\`. A \`Screenshot:\` text is not a follow-up.
@@ -434,10 +434,13 @@ export type DispatcherSessionView = {
   id?: string;
 };
 
-/** What `./marshal sessions` prints: every live session but the dispatcher, newest first. */
-export function sessionsForDispatcher(live: readonly ClaudeSession[], dispatcherDir: string): DispatcherSessionView[] {
+/**
+ * What `./marshal sessions` prints: live sessions but the dispatcher, newest first.
+ * `readable` drops sessions outside the allowed folders (#592): their names and states never reach the model.
+ */
+export function sessionsForDispatcher(live: readonly ClaudeSession[], dispatcherDir: string, readable: (cwd: string) => boolean): DispatcherSessionView[] {
   return live
-    .filter((session) => !isDispatcherSession(session, dispatcherDir))
+    .filter((session) => !isDispatcherSession(session, dispatcherDir) && readable(session.cwd))
     .sort((a, b) => (b.statusUpdatedAt ?? b.startedAt) - (a.statusUpdatedAt ?? a.startedAt))
     .map((session) => ({
       name: session.name,

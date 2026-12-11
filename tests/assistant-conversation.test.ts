@@ -8,6 +8,7 @@ import {
   HISTORY_TTL_MS,
   keepSpoken,
   parseConversationReply,
+  sessionsInRoots,
   SPOKEN_TTL_MS,
   VoiceConversation,
   type AppResult,
@@ -420,5 +421,13 @@ describe("confirmWithin (#573)", () => {
     expect(await confirmWithin(never, 1_000, 250, async () => undefined)).toBe(false);
     // Now, then after each of four 250 ms steps.
     expect(never).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("sessionsInRoots (#592)", () => {
+  it("keeps only sessions under the allowed folders, none when the roots are empty", () => {
+    const live = [{ name: "marshal", cwd: "/htdocs/marshal" }, { name: "NSB-628 audit", cwd: "/work/shop" }, { name: "near", cwd: "/htdocs-old/x" }];
+    expect(sessionsInRoots(live, ["/htdocs"]).map((s) => s.name)).toEqual(["marshal"]);
+    expect(sessionsInRoots(live, [])).toEqual([]);
   });
 });

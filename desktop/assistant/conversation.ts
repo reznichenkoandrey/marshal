@@ -5,6 +5,7 @@
 // (#530): recall the project, ask the owner, then start a Claude session with
 // a brief. Pure parts are exported for tests; side effects come in as deps.
 
+import { isUnderRoots } from "../claude-code/context-router.ts";
 import { isStrictYes } from "../computer-control/action-gate.ts";
 import type { CommandRoute } from "./command-log.ts";
 import { commandLanguage } from "./local-command.ts";
@@ -82,6 +83,7 @@ export const CONVERSATION_SYSTEM_PROMPT = [
   "- A question about one session's work (what stage, what it is doing, is it done, what it asked): peek_session. You then get its last turns and answer from them.",
   "- A session that asked the owner a question (state \"asked the owner\") and the owner's words answer it (\"так, мерджи\", \"почекай\"), even without the session's name: tell_session to that session with the owner's words. Two sessions asked and the words fit both: ask which.",
   "- The owner wants a session to do something or asks something only that session knows: tell_session, and say a short confirmation such as \"Передаю marshal.\" The session's own answer is spoken later.",
+  "- The list shows only sessions in the folders Marshal may read. The owner names a session that is not in it: tell_session with that name as said; never guess what it is or does.",
   "- A follow-up without a session name continues with the session the conversation was about.",
   "- Your last reply asked a question (which session, which app): the owner's answer completes that earlier request. Do the action they asked for then, with their earlier words: naming a session after \"tell the session X\" is tell_session, not open_session.",
   "",
@@ -99,6 +101,11 @@ export const CONVERSATION_SYSTEM_PROMPT = [
   "- Never invent sessions, meetings, results or facts. Not in the context = say you do not know.",
   "- Something you cannot do: say so in one sentence."
 ].join("\n");
+
+/** Sessions the prompt may list (#592): outside the allowed folders, not even the name reaches the model. */
+export function sessionsInRoots<T extends { cwd: string }>(sessions: readonly T[], roots: readonly string[]): T[] {
+  return sessions.filter((session) => isUnderRoots(session.cwd, roots));
+}
 
 /** `question`: what an idle session asked the owner at the end of its turn (#547). */
 export type ConversationSession = { name: string; project: string; status: string | null; waitingFor: string | null; question?: string | null };

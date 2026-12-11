@@ -312,6 +312,23 @@ describe("only sessions under the routing roots are spoken (#588)", () => {
     expect(notes).toHaveLength(2);
   });
 
+  it("never sends the text of a session outside the roots to the summary model (#591)", async () => {
+    const summarize = vi.fn(async () => "Summary.");
+    const notes: string[] = [];
+    const notifier = new SessionNotifier({
+      notify: (title, body) => notes.push(`${title} | ${body}`),
+      speakable: (cwd) => isUnderRoots(cwd, ["/Users/me/htdocs"]),
+      summarize,
+      findSession: () => undefined,
+      focus: () => undefined
+    });
+    await notifier.handle({ type: "stop", sessionId: "s1", cwd: "/Users/me/work/shop", lastMessage: question });
+    await notifier.handle({ type: "stop", sessionId: "s2", cwd: "/Users/me/htdocs/marshal", lastMessage: question });
+    expect(summarize).toHaveBeenCalledTimes(1);
+    expect(summarize).toHaveBeenCalledWith(question);
+    expect(notes).toEqual(["shop: finished | Finished, check the session.", "marshal: finished | Summary."]);
+  });
+
   it("speaks no session at all when the roots are empty", async () => {
     const { notifier, spoken } = speaking([]);
     await notifier.handle({ type: "stop", sessionId: "s1", cwd: "/Users/me/htdocs/marshal", lastMessage: question });
