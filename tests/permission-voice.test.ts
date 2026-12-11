@@ -94,7 +94,7 @@ describe("describePermission", () => {
 
 describe("classifyPermissionAnswer", () => {
   it("allows on a short yes", () => {
-    for (const text of ["Так.", "Так, давай", "Дозволяю!", "ок", "Yes, go ahead.", "sure"]) {
+    for (const text of ["Так.", "Так, давай", "Так, дай", "Даю", "Добре", "Дозволяю!", "ок", "Yes, go ahead.", "sure"]) {
       expect(classifyPermissionAnswer(text), text).toBe("allow");
     }
   });
