@@ -1834,7 +1834,9 @@
   статусу в registry (відповідь у терміналі hook-а не дає). Summary «finished» — один
   не-стрімовий запит через провайдера captions (`resolveSummaryProvider`), мова — setting
   `claudeCodeSummaryLanguage` (auto = мова відповіді); коротку однорядкову відповідь показує
-  як є, без запиту. `idle_prompt` ігнорується — він повторює вже показаний Stop.
+  як є, без запиту. Сесія поза `claudeCodeRoutingRoots` запиту не робить ніколи (#591): нотифікація
+  показує коротку відповідь як є або «Finished, check the session», а текст сесії з Mac не виходить.
+  `idle_prompt` ігнорується — він повторює вже показаний Stop.
   **Dossiers сесій (#286)** — з них диспетчер голосового асистента (#318) вирішує, якій сесії
   передати команду без імені: `./marshal context` → `ClaudeHooksController.routingContext` віддає
   JSON (name, folder, dossier) або `off`, коли вимкнено setting `claudeCodeContextRouting` чи жодна
@@ -1854,8 +1856,11 @@
   `context-router.ts`): Settings → «Folders whose sessions may be read» (`claudeCodeRoutingRoots`,
   тека на рядок, `~/` = home). Один Claude Code на машині тримає сесії різних роботодавців, і
   transcript робочої сесії не має йти через особистий ключ. **Порожньо = не читається жодна**
-  (`./marshal context` → `off`). Сесія поза теками не отримує dossier і не потрапляє в context,
-  але диспетчер бачить її в `./marshal sessions` і передає їй команду за іменем.
+  (`./marshal context` → `off`). Сесія поза теками не отримує dossier, не потрапляє в context, у
+  `./marshal sessions` і в промпт простого голосового режиму (`sessionsInRoots`, #592): її ім'я і стан
+  моделі не бачать. `./marshal peek` і `peek_session` її не читають. Команду за іменем, яке назвав
+  власник, вона й далі отримує: диспетчер через `./marshal reply`, простий режим через `tell_session`.
+  Її відповідь звучить лише як «Готово, відповідь у сесії» (#588).
   Скільки живих сесій читається зараз — рядок під полем.
 - `desktop/renderer/` — UI (vanilla JS, без фреймворку)
 - `agent/bridge/` — 7 reasoning bridges (claude-cli — default, codex-cli, api, claude, claude-web, playwright, extension)

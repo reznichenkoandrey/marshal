@@ -54,6 +54,7 @@ import {
   confirmWithin,
   CONVERSATION_SYSTEM_PROMPT,
   keepSpoken,
+  sessionsInRoots,
   VoiceConversation,
   type ActionState,
   type SpokenLine,
@@ -3713,7 +3714,7 @@ function conversation(): VoiceConversation {
     },
     facts: () => ({
       now: new Date(),
-      sessions: conversationSessions().map((session) => ({
+      sessions: sessionsInRoots(conversationSessions(), parseRoutingRoots(loadSettings().claudeCodeRoutingRoots)).map((session) => ({
         name: session.name,
         project: projectOf(session.cwd),
         status: session.status,

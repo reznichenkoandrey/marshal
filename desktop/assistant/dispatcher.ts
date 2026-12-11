@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import type { ClaudeSession } from "../claude-code/registry.ts";
 import type { AssistantRoutes } from "../claude-code/hook-service.ts";
+import { isUnderRoots } from "../claude-code/context-router.ts";
 import { defaultProjectsDir, locateTranscript, readRecentTurns, readTail, type TranscriptTail } from "../claude-code/dossier.ts";
 import { readSessionSetup, setupMismatch } from "../claude-code/desktop-session.ts";
 import { harborCall, type HarborRequest, type HarborResponse } from "../claude-code/harbor.ts";
@@ -269,6 +270,11 @@ export class AssistantDispatcher implements AssistantRoutes {
   /** Every tool call of `general` and the gate's verdict, one JSON line each (#460). */
   get actionLogPath(): string {
     return path.join(this.assistantDir, "action-log.jsonl");
+  }
+
+  /** `general` and sessions under the allowed folders (#303, #592): only these are listed or read for the model. */
+  private readable(cwd: string): boolean {
+    return path.resolve(cwd) === path.resolve(this.generalDir()) || isUnderRoots(cwd, this.deps.settings().routingRoots);
   }
 
   private gateContext(): GateContext {
@@ -630,7 +636,7 @@ export class AssistantDispatcher implements AssistantRoutes {
 
   private async answer(method: string, route: string, args: string[]): Promise<string | null> {
     if (method === "GET" && route === "sessions") {
-      return JSON.stringify(sessionsForDispatcher(this.liveSessions(), this.dispatcherDir));
+      return JSON.stringify(sessionsForDispatcher(this.liveSessions(), this.dispatcherDir, (cwd) => this.readable(cwd)));
     }
     if (method === "GET" && route === "context") return this.deps.context();
     if (method !== "POST") return null;
@@ -682,6 +688,8 @@ export class AssistantDispatcher implements AssistantRoutes {
     if (route === "peek") {
       const target = this.deps.liveSessions().find((session) => session.name === args.join(" "));
       if (!target) return `No live session named "${args.join(" ")}".`;
+      // Same rule as dossiers (#303): a session outside the allowed folders is not read.
+      if (!this.readable(target.cwd)) return "Outside the folders Marshal may read.";
       return formatRecentTurns(readRecentTurns(target));
     }
     if (route === "sent") {

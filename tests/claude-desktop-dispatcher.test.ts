@@ -115,7 +115,7 @@ describe("the dispatcher's Claude app tools (#437)", () => {
   });
 
   it("gives desktop sessions their app id", () => {
-    const listed = sessionsForDispatcher([...live, session({ name: "cli", cwd: "/htdocs/x", entrypoint: "cli" })], dispatcherDir);
+    const listed = sessionsForDispatcher([...live, session({ name: "cli", cwd: "/htdocs/x", entrypoint: "cli" })], dispatcherDir, () => true);
     expect(listed.map((s) => s.id)).toEqual(["local_a", "local_w", undefined]);
   });
 });
