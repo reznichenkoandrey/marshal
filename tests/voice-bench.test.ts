@@ -32,10 +32,15 @@ describe("voice bench labels", () => {
     expect(label('{"say": "x", "action": {"type": "recall", "days": 3}}')).toBe("recall:*");
     expect(label('{"say": "x", "action": {"type": "ask"}}')).toBe("ask");
     expect(label("not json")).toBe("invalid");
+    // An app the model was not given opens nothing; the owner hears only that it is not installed (#580).
+    const app = '{"say": "Відкриваю Photoshop.", "action": {"type": "open_app", "app": "Photoshop"}}';
+    expect(replyLabel(parseConversationReply(app), ["Safari", "YouTube"])).toBe("say");
+    expect(replyLabel(parseConversationReply(app), ["photoshop"])).toBe("app:Photoshop");
   });
 
   it("routes what main catches before the model, in main's order", () => {
     expect(localLabel("Маршал, спати")).toBe("sleep:sleep");
+    expect(localLabel("Маршал, йди спати, я втомився")).toBe("sleep:sleep");
     expect(localLabel("відкрий перекладач")).toBe("local:translator");
     expect(localLabel("ти тут?")).toBe("local:presence");
     expect(localLabel("ідея: темна тема")).toBe("idea");

@@ -2,7 +2,7 @@
 // a route, scoring and the diff against the last saved run. The runner with
 // the real model is scripts/bench-voice.ts.
 
-import type { ConversationFacts, ConversationReply, Exchange } from "../desktop/assistant/conversation.ts";
+import { installedApp, type ConversationFacts, type ConversationReply, type Exchange } from "../desktop/assistant/conversation.ts";
 import { matchIdeaCommand } from "../desktop/assistant/ideas.ts";
 import { matchLocalCommand } from "../desktop/assistant/local-command.ts";
 import { matchSleepCommand } from "../desktop/assistant/sleep.ts";
@@ -60,8 +60,11 @@ export function localLabel(said: string): string | null {
   return matchIdeaCommand(said) ? "idea" : null;
 }
 
-/** A model reply as a label; null = the reply broke the contract. */
-export function replyLabel(reply: ConversationReply | null): string {
+/**
+ * A model reply as a label; null = the reply broke the contract. With `apps`, an app outside the list
+ * is labelled "say": the conversation opens nothing and only says it is not installed (#580).
+ */
+export function replyLabel(reply: ConversationReply | null, apps?: readonly string[]): string {
   const action = reply?.action;
   if (!reply) return "invalid";
   if (!action) return "say";
@@ -70,7 +73,9 @@ export function replyLabel(reply: ConversationReply | null): string {
     case "tell": return `tell:${action.session}`;
     case "open": return `open:${action.session}`;
     case "peek": return `peek:${action.session}`;
-    case "app": return action.media ? `app:${action.app}+${action.media}` : `app:${action.app}`;
+    case "app":
+      if (apps && !installedApp(apps, action.app)) return "say";
+      return action.media ? `app:${action.app}+${action.media}` : `app:${action.app}`;
     case "recall": return `recall:${action.project}`;
     case "ask": return "ask";
     case "start": return `start:${action.project}`;
