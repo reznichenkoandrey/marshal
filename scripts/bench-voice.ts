@@ -89,7 +89,7 @@ async function main(): Promise<void> {
     let say: string | null = null;
     try {
       const reply = parseConversationReply(await pool.ask(buildConversationPrompt(item.said, facts, benchHistory(item, fixture.state))));
-      got = replyLabel(reply);
+      got = replyLabel(reply, fixture.state.apps);
       say = reply?.say ?? null;
     } catch (err) {
       got = "error";

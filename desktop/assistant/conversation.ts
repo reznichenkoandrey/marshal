@@ -263,6 +263,12 @@ export function parseConversationReply(raw: string): ConversationReply | null {
   return { say, action };
 }
 
+/** The installed app a name means, from the list the model was given (#580); null = not installed. */
+export function installedApp(apps: readonly string[], name: string): string | null {
+  const wanted = name.trim().toLowerCase();
+  return apps.find((app) => app.toLowerCase() === wanted) ?? null;
+}
+
 /** The last few exchanges; a long pause forgets them all. */
 export class ConversationHistory {
   private exchanges: Exchange[] = [];
@@ -307,7 +313,7 @@ const LINES: Record<ConversationLang, Record<Line, string>> = {
     dialog: "{name} чекає на відповідь у своєму вікні.",
     // `replyToSession` leaves the words on the clipboard when it cannot type them.
     delivery: "Не вдалося передати в {name}, текст у буфері.",
-    noApp: "Не знайшов застосунок {name}.",
+    noApp: "{name} не встановлено на цьому Mac.",
     noAnswer: "Добре, повернемось до цього пізніше.",
     notOpened: "Добре, не відкриваю.",
     opened: "Відкрив сесію в {name}.",
@@ -335,7 +341,7 @@ const LINES: Record<ConversationLang, Record<Line, string>> = {
     busy: "{name} is working now, tell me later.",
     dialog: "{name} is waiting for your answer in its window.",
     delivery: "Couldn't pass it to {name}, the text is on the clipboard.",
-    noApp: "I can't find an app called {name}.",
+    noApp: "{name} isn't installed on this Mac.",
     noAnswer: "Okay, we'll come back to it later.",
     notOpened: "Okay, I won't open it.",
     opened: "Opened a session in {name}.",
@@ -424,7 +430,8 @@ export class VoiceConversation {
       return;
     }
     this.deps.commands?.add(said);
-    const first = buildConversationPrompt(said, this.deps.facts(), this.history.recent(this.now()));
+    const facts = this.deps.facts();
+    const first = buildConversationPrompt(said, facts, this.history.recent(this.now()));
     const steps: AgentStep[] = [];
     let recalled = false;
     for (;;) {
@@ -471,13 +478,13 @@ export class VoiceConversation {
         steps.push({ say: reply.say, action: "ask", result: `The owner answered: ${JSON.stringify(answer.trim())}` });
         continue;
       }
-      const answer = await this.act(reply, lang, said, turn);
+      const answer = await this.act(reply, lang, said, turn, facts.apps);
       this.history.add(said, answer, this.now());
       return;
     }
   }
 
-  private async act(reply: ConversationReply, lang: ConversationLang, said: string, turn: number): Promise<string> {
+  private async act(reply: ConversationReply, lang: ConversationLang, said: string, turn: number, apps: readonly string[]): Promise<string> {
     const { action } = reply;
     if (!action) {
       this.deps.commands?.route({ kind: "general", target: "marshal", outcome: "answered" });
@@ -494,7 +501,7 @@ export class VoiceConversation {
         return this.fail(conversationLine("failed", lang), lang);
       }
     }
-    if (action.kind === "app") return this.openApp(action.app, action.media, lang);
+    if (action.kind === "app") return this.openApp(action.app, action.media, lang, apps);
     if (action.kind === "open") {
       const state = await this.deps.open(action.session).catch(() => "failed" as const);
       if (state === "missing") return this.fail(conversationLine("missing", lang, action.session), lang);
@@ -514,7 +521,10 @@ export class VoiceConversation {
     return result === "done" ? reply.say : line;
   }
 
-  private async openApp(app: string, media: string | null, lang: ConversationLang): Promise<string> {
+  private async openApp(asked: string, media: string | null, lang: ConversationLang, apps: readonly string[]): Promise<string> {
+    // The model may name an app it was not given (#580): it is not opened, and its "Відкриваю X" is never said.
+    const app = installedApp(apps, asked);
+    if (!app) return this.fail(conversationLine("noApp", lang, asked), lang);
     const result = await this.deps.openApp(app, media).catch((): AppResult => ({ state: "failed", media: null }));
     if (result.state === "missing") return this.fail(conversationLine("noApp", lang, app), lang);
     if (result.state === "failed") return this.fail(conversationLine("appFailed", lang, app), lang);

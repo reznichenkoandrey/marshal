@@ -260,7 +260,7 @@
     {
       "id": "near-sleep",
       "said": "Маршал, йди спати, я втомився",
-      "expect": "say"
+      "expect": "sleep:sleep"
     },
     {
       "id": "near-idea",
