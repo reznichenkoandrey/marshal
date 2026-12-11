@@ -89,6 +89,7 @@ import {
 import { describeWaiting, isQuestionWait, speakableProject, type WaitingSession } from "./assistant/waiting-speech.ts";
 import { markVoice } from "./assistant/voice-timing.ts";
 import { installFileLog } from "./file-log.ts";
+import { armStartupWatchdog, RELAUNCHED_FLAG } from "./startup-watchdog.ts";
 import { parseReminderPhrase, reminderText } from "./calendar/reminders.ts";
 import { TimedReminderStore } from "./calendar/timed-reminder-store.ts";
 import { Workflows } from "./workflows/index.ts";
@@ -353,21 +354,40 @@ async function bootstrap(): Promise<void> {
       openAssistantHome();
     });
 
-    await app.whenReady();
-    if (process.platform === "darwin") {
-      app.setActivationPolicy("accessory");
-    }
-
     // 0.3.x renamed the userData directory from the npm package name to the
     // product name (#158). Carry a previous install's settings, .env and
-    // stores over once, before anything below reads them.
+    // stores over once, before anything below reads them. Both run before
+    // `ready` so a start that never gets there still leaves a log line (#627).
     {
       const userData = app.getPath("userData");
       const migration = migrateLegacyUserData(userData, legacyUserDataPath(userData));
+      installFileLog(path.join(userData, "logs"));
       if (migration.performed) {
         console.log(`[marshal] userData migrated from ${migration.from}: ${migration.copied.join(", ")}`);
       }
-      installFileLog(path.join(userData, "logs"));
+    }
+
+    // Stuck before `ready`, Chromium's own SIGTERM handling never quit the process (#627).
+    process.on("SIGTERM", () => {
+      if (app.isReady()) app.quit();
+      else app.exit(0);
+    });
+
+    const relaunched = process.argv.includes(RELAUNCHED_FLAG);
+    const startedAt = Date.now();
+    console.log(`[marshal] starting${relaunched ? " (relaunched)" : ""}`);
+    const cancelWatchdog = armStartupWatchdog({
+      isReady: () => app.isReady(),
+      relaunched,
+      relaunch: () => app.relaunch({ args: [...process.argv.slice(1), RELAUNCHED_FLAG] }),
+      exit: (code) => app.exit(code),
+      log: (line) => console.error(line),
+    });
+    await app.whenReady();
+    cancelWatchdog();
+    console.log(`[marshal] ready in ${Date.now() - startedAt} ms`);
+    if (process.platform === "darwin") {
+      app.setActivationPolicy("accessory");
     }
 
     // Second-pass .env load — production-only fallback. The top-of-file
