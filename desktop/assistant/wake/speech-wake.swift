@@ -17,7 +17,7 @@
 //   quiet <dBFS>       sound up to 12 dB under the gate, at most once per 10 s: a voice too far to wake (#612)
 //   final <text>       the held stretch, finalized after `end`
 //   status <s>         with --status: installed | supported | unsupported
-//   error <message>    fatal; the process exits 1
+//   error <message>    fatal; the process exits 1 (also when the mic gives 20 s of digital silence, #625)
 // stdin, one command per line:
 //   hold [<path>]      main heard the name: keep this stretch open until end/cancel
 //                      (already closed: `final` with its last text at once)
@@ -274,10 +274,21 @@ final class Listener {
     current.quietSamples = loud ? 0 : current.quietSamples + samples.count
     if current.quietSamples >= quietToCloseSamples || current.samples >= maxUnheldSamples {
       closedPcm = current.pcm
-      current.drop()
       stretch = nil
-      // Lets main log what was heard when the name did not match (#603).
-      emit(String(format: "closed %.1f", current.peak))
+      let peak = current.peak
+      guard lastPartial.isEmpty else {
+        current.drop()
+        // Lets main log what was heard when the name did not match (#603).
+        return emit(String(format: "closed %.1f", peak))
+      }
+      // A one-word answer («так») can end before Apple shows any partial: finalize it, main holds it (#621).
+      current.finish { [weak self] text in
+        if let self, self.stretch == nil, !text.isEmpty {
+          self.lastPartial = text
+          emit("partial \(text)")
+        }
+        emit(String(format: "closed %.1f", peak))
+      }
     }
   }
 
@@ -421,8 +432,42 @@ Task {
     return
   }
 
-  startMicrophone { samples in work.async { listener.feed(samples) } }
+  startMicrophone { samples in
+    work.async {
+      if samples.contains(where: { $0 != 0 }) { lastSoundAt = .now() }
+      listener.feed(samples)
+    }
+  }
+  watchForDeafMic()
   emit("ready")
+}
+
+// MARK: - Deaf mic watchdog (#625)
+
+// After voice processing hands the mic back, or AirPods reconnect, the queue sometimes delivers only
+// digital silence: no word was heard for 15–30 min, and a spoken «так» never reached the answer window.
+// A reopened queue did not help (its start even failed, -66681); a fresh process heard at once.
+// A real mic always carries some noise, so 20 s without one non-zero sample means a dead input:
+// exit, and main starts a new helper.
+// ponytail: a truly muted input restarts the helper every ~20 s; back off in main if that shows up.
+let deafSeconds: Double = 20
+var lastSoundAt = DispatchTime.now()
+var deafWatch: DispatchSourceTimer?
+
+func watchForDeafMic() {
+  let timer = DispatchSource.makeTimerSource(queue: work)
+  timer.schedule(deadline: .now() + 5, repeating: 5, leeway: .seconds(1))
+  timer.setEventHandler {
+    let silent = Double(DispatchTime.now().uptimeNanoseconds - lastSoundAt.uptimeNanoseconds) / 1e9
+    guard silent >= deafSeconds else { return }
+    DispatchQueue.main.async {
+      // Voice processing while Marshal speaks may pass zeros; resume restarts the clock.
+      guard echoBox == nil else { return }
+      fail(String(format: "the mic gave no sound for %.0f s, restarting", silent))
+    }
+  }
+  timer.resume()
+  deafWatch = timer
 }
 
 // MARK: - Audio in
@@ -535,6 +580,8 @@ func useQueueMic() -> Bool {
   AudioComponentInstanceDispose(unit)
   echoBox = nil
   if let sink = audioSink { startMicrophone(sink.deliver) }
+  // The voice-processing unit may pass zeros while Marshal speaks: the queue gets a fresh clock.
+  work.async { lastSoundAt = .now() }
   return true
 }
 
