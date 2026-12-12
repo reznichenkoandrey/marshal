@@ -1780,6 +1780,16 @@
   Англійською лишаються й діагностика (сирі помилки backend-ів, бібліотек і permission-перевірок,
   попередження записувача в `manifest`) та вміст, який генерує модель (нотатки, summary, переклад).
   e2e зі stub-preload без мови отримують `en`; home і віджет беруть мову ще й з payload стану.
+- **`uiohook-napi` пропатчений — `patches/uiohook-napi-hook-enable-deadlock.patch`** (#564, #504). У 1.5.5
+  `hook_enable()` чекає `uv_cond_wait` один раз, без циклу на умову. Spurious wakeup дає `trylock` пройти до
+  `EVENT_HOOK_ENABLED`, і main thread робить `uv_thread_join` з mutex-ом, якого чекає hook thread. Electron висить
+  назавжди (`sample`: `AddonStart` → `hook_enable` → `uv_thread_join`), SIGTERM не діє, а single-instance lock лишається
+  за завислим процесом. Watchdog старту (#627) цього не ловить: main thread стоїть у native-коді. Так виглядало й
+  зависання після reboot 2026-12-11. Патч — дослівно неприйнятий upstream PR uiohook-napi (номер 66, issue 68).
+  Накладає його `postinstall` (`scripts/patch-uiohook.mjs`). Скрипт ідемпотентний, падає на іншій версії пакета
+  (тому `uiohook-napi` закріплений на `1.5.5`) і видаляє `build/`, щоб `@electron/rebuild` у packaged-білді зібрав
+  addon заново. **Dev:** після `npm ci` dev-Electron вантажить непропатчений prebuild, поки не виконати
+  `npx @electron/rebuild -f -o uiohook-napi`. Вийде виправлений реліз uiohook-napi — патч і скрипт прибрати.
 - **Встановлення свіжого білду на свою машину — `npm run install:local`** (не тягнути DMG
   руками). Білди self-signed і не нотаризовані, тому macOS вішає `com.apple.quarantine` і
   блокує перший запуск. Скрипт гасить запущений Marshal, копіює з образу в `/Applications`,
