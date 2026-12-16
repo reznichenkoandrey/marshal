@@ -13,6 +13,8 @@ export const SPEECH_WAIT_MS = 1000;
 export const REPEAT_QUIET_MS = 30 * 60_000;
 /** Closing questions left unanswered in a row before the mic stops opening for them. */
 export const MAX_UNANSWERED = 2;
+/** Misses older than this no longer shut the mic: last night's questions must not mute this morning's (#633). */
+export const MISS_FORGET_MS = 30 * 60_000;
 const MAX_CACHED_LABELS = 50;
 const MODEL_TIMEOUT_MS = 8000;
 
@@ -150,8 +152,8 @@ export function noteMicResult(streak: MicStreak, answered: boolean, now: number,
   return { missed: (ownerTalkAt > streak.lastMissAt ? 0 : streak.missed) + 1, lastMissAt: now };
 }
 
-export function closingMicAllowed(streak: MicStreak, ownerTalkAt: number): boolean {
-  return streak.missed < MAX_UNANSWERED || ownerTalkAt > streak.lastMissAt;
+export function closingMicAllowed(streak: MicStreak, ownerTalkAt: number, now: number): boolean {
+  return streak.missed < MAX_UNANSWERED || ownerTalkAt > streak.lastMissAt || now - streak.lastMissAt >= MISS_FORGET_MS;
 }
 
 type CachedLabel = { key: string; label: string | null; pending: Promise<string | null> | null };

@@ -5,6 +5,7 @@ import {
   describePermission,
   describeQuestion,
   isVoicePermission,
+  SILENT_PERMISSION_MODES,
   matchQuestionAnswer,
   parsePermissionRequest,
   permissionHookOutput,
@@ -25,7 +26,8 @@ const request = (toolName: string, toolInput: Record<string, unknown>): Permissi
   sessionId: "s1",
   cwd: "/htdocs/marshal",
   toolName,
-  toolInput
+  toolInput,
+  permissionMode: "default"
 });
 
 describe("parsePermissionRequest", () => {
@@ -42,8 +44,26 @@ describe("parsePermissionRequest", () => {
       sessionId: "abc",
       cwd: "/htdocs/marshal",
       toolName: "Bash",
-      toolInput: { command: "npm test", description: "Run tests" }
+      toolInput: { command: "npm test", description: "Run tests" },
+      permissionMode: null
     });
+  });
+
+  it("keeps the session's permission mode, so a bypass session is not asked (#632)", () => {
+    const raw = JSON.stringify({
+      hook_event_name: "PermissionRequest",
+      session_id: "abc",
+      cwd: "/htdocs/cpap",
+      permission_mode: "bypassPermissions",
+      tool_name: "mcp__ccd_session__start_session",
+      tool_input: { initiation: "user_asked", title: "Snoriq look" }
+    });
+    const parsed = parsePermissionRequest(raw);
+    expect(parsed?.permissionMode).toBe("bypassPermissions");
+    expect(SILENT_PERMISSION_MODES.has(parsed?.permissionMode ?? "")).toBe(true);
+    expect(SILENT_PERMISSION_MODES.has("dontAsk")).toBe(true);
+    expect(SILENT_PERMISSION_MODES.has("default")).toBe(false);
+    expect(SILENT_PERMISSION_MODES.has("auto")).toBe(false);
   });
 
   it("ignores other events and broken JSON", () => {

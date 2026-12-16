@@ -4,6 +4,7 @@ import {
   aloneInProject,
   briefQuestion,
   closingMicAllowed,
+  MISS_FORGET_MS,
   isRepeatQuestion,
   labelSource,
   NO_MISSES,
@@ -120,15 +121,21 @@ describe("repeat suppression (#590)", () => {
 describe("unanswered closing questions (#590)", () => {
   it("stops opening the mic after two misses until the owner talks again", () => {
     let streak = noteMicResult(NO_MISSES, false, 100, 0);
-    expect(closingMicAllowed(streak, 0)).toBe(true);
+    expect(closingMicAllowed(streak, 0, 300)).toBe(true);
     streak = noteMicResult(streak, false, 200, 0);
-    expect(closingMicAllowed(streak, 0)).toBe(false);
-    expect(closingMicAllowed(streak, 150)).toBe(false);
-    expect(closingMicAllowed(streak, 250)).toBe(true);
+    expect(closingMicAllowed(streak, 0, 300)).toBe(false);
+    expect(closingMicAllowed(streak, 150, 300)).toBe(false);
+    expect(closingMicAllowed(streak, 250, 300)).toBe(true);
     // Talking resets the count: one more miss does not shut it again.
     streak = noteMicResult(streak, false, 300, 250);
     expect(streak.missed).toBe(1);
-    expect(closingMicAllowed(streak, 250)).toBe(true);
+    expect(closingMicAllowed(streak, 250, 300)).toBe(true);
+  });
+
+  it("forgets misses older than half an hour (#633)", () => {
+    const streak = noteMicResult(noteMicResult(NO_MISSES, false, 100, 0), false, 200, 0);
+    expect(closingMicAllowed(streak, 0, 200 + MISS_FORGET_MS - 1)).toBe(false);
+    expect(closingMicAllowed(streak, 0, 200 + MISS_FORGET_MS)).toBe(true);
   });
 
   it("an answer resets the count", () => {

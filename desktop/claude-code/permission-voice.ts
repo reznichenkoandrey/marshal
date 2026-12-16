@@ -14,7 +14,16 @@ export type PermissionRequest = {
   cwd: string;
   toolName: string;
   toolInput: Record<string, unknown>;
+  /** `permission_mode` of the hook input; null when Claude Code did not send it. */
+  permissionMode: string | null;
 };
+
+/**
+ * Modes where the session never waits for the owner on a permission prompt:
+ * bypass approves on its own, dontAsk denies. A spoken «Дозволити?» there asks
+ * about nothing (#632). Questions still show a dialog, so they are not covered.
+ */
+export const SILENT_PERMISSION_MODES: ReadonlySet<string> = new Set(["bypassPermissions", "dontAsk"]);
 
 export type PermissionDecision = "allow" | "deny";
 
@@ -29,7 +38,13 @@ export function parsePermissionRequest(raw: string): PermissionRequest | null {
   const o = data as Record<string, unknown>;
   if (o.hook_event_name !== "PermissionRequest" || typeof o.session_id !== "string" || typeof o.tool_name !== "string") return null;
   const input = typeof o.tool_input === "object" && o.tool_input !== null ? (o.tool_input as Record<string, unknown>) : {};
-  return { sessionId: o.session_id, cwd: typeof o.cwd === "string" ? o.cwd : "", toolName: o.tool_name, toolInput: input };
+  return {
+    sessionId: o.session_id,
+    cwd: typeof o.cwd === "string" ? o.cwd : "",
+    toolName: o.tool_name,
+    toolInput: input,
+    permissionMode: typeof o.permission_mode === "string" ? o.permission_mode : null
+  };
 }
 
 const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
