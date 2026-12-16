@@ -118,6 +118,7 @@ import {
   describeQuestion,
   describeClosingQuestion,
   isVoicePermission,
+  SILENT_PERMISSION_MODES,
   matchVoiceAnswer,
   answerChoices,
   describeElicitation,
@@ -4180,6 +4181,10 @@ async function answerPermissionByVoice(raw: string): Promise<string> {
   console.log(`[voice] permission request ${request.toolName} in ${request.cwd}`);
   const questions = voiceQuestions(request);
   if (!questions && !isVoicePermission(request)) return "";
+  if (!questions && request.permissionMode && SILENT_PERMISSION_MODES.has(request.permissionMode)) {
+    console.log(`[voice] permission not asked: the session runs in ${request.permissionMode}`);
+    return "";
+  }
   return queueVoiceTurn(request.sessionId, request.cwd, async (asker, lang, late) => {
     const uk = lang === "uk";
     if (questions) {
@@ -4345,7 +4350,7 @@ function speakSessionEvent(event: SpokenSessionEvent): void {
       // Marshal asked, so the answer needs no name: "так, зроби" went unheard (#553).
       const skip = await ownerAwayReason();
       if (skip) return voiceLog(`no mic for the closing question: ${skip}`, undefined);
-      if (!closingMicAllowed(closingMicStreak, ownerTalkAt)) return voiceLog("no mic for the closing question: the last two went unanswered", undefined);
+      if (!closingMicAllowed(closingMicStreak, ownerTalkAt, Date.now())) return voiceLog("no mic for the closing question: the last two went unanswered", undefined);
       const answer = await listenAfterSpeech(() => !asking());
       // Answered on screen counts as answered; only a question still open is a miss.
       closingMicStreak = noteMicResult(closingMicStreak, answer !== null || !asking(), Date.now(), ownerTalkAt);
