@@ -504,6 +504,7 @@ func startMicrophone(_ deliver: @escaping ([Float]) -> Void) {
   }
   var status = AudioQueueNewInput(&format, callback, Unmanaged.passUnretained(sink).toOpaque(), nil, nil, 0, &audioQueue)
   guard status == noErr, let queue = audioQueue else { fail("cannot open the microphone (\(status))") }
+  pinBuiltInMicrophoneIfBluetooth(queue)
   for _ in 0..<3 {
     var buffer: AudioQueueBufferRef?
     AudioQueueAllocateBuffer(queue, UInt32(chunkSamples * 4), &buffer)
@@ -514,8 +515,44 @@ func startMicrophone(_ deliver: @escaping ([Float]) -> Void) {
   followInputChanges()
 }
 
-// The queue follows the system default input: AirPods connected means their mic, disconnected means the built-in one.
-// A queue stays on the device it opened with, and AirPods connecting later left it delivering silence (#560).
+// An open Bluetooth input holds the headset in HFP: music drops to call quality, and every helper
+// restart cuts it. So with a Bluetooth default input the queue is pinned to the built-in mic.
+// Call after AudioQueueNewInput and before AudioQueueStart.
+private func pinBuiltInMicrophoneIfBluetooth(_ queue: AudioQueueRef) {
+  func address(_ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+  }
+  func transport(_ device: AudioDeviceID) -> UInt32 {
+    var property = address(kAudioDevicePropertyTransportType)
+    var value = UInt32(0)
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    return AudioObjectGetPropertyData(device, &property, 0, nil, &size, &value) == noErr ? value : 0
+  }
+  let system = AudioObjectID(kAudioObjectSystemObject)
+  var property = address(kAudioHardwarePropertyDefaultInputDevice)
+  var input = AudioDeviceID(0)
+  var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+  guard AudioObjectGetPropertyData(system, &property, 0, nil, &size, &input) == noErr,
+        [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(transport(input)) else { return }
+  property = address(kAudioHardwarePropertyDevices)
+  guard AudioObjectGetPropertyDataSize(system, &property, 0, nil, &size) == noErr else { return }
+  var devices = [AudioDeviceID](repeating: 0, count: Int(size) / MemoryLayout<AudioDeviceID>.size)
+  guard AudioObjectGetPropertyData(system, &property, 0, nil, &size, &devices) == noErr else { return }
+  for device in devices where transport(device) == kAudioDeviceTransportTypeBuiltIn {
+    var streams = address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput)
+    var streamsSize = UInt32(0)
+    guard AudioObjectGetPropertyDataSize(device, &streams, 0, nil, &streamsSize) == noErr, streamsSize > 0 else { continue }
+    var uidProperty = address(kAudioDevicePropertyDeviceUID)
+    var uid: CFString = "" as CFString
+    var uidSize = UInt32(MemoryLayout<CFString>.size)
+    guard AudioObjectGetPropertyData(device, &uidProperty, 0, nil, &uidSize, &uid) == noErr else { continue }
+    AudioQueueSetProperty(queue, kAudioQueueProperty_CurrentDevice, &uid, uidSize)
+    return
+  }
+}
+
+// The queue is rebuilt when the default input or the device list changes: a queue stays on the device
+// it opened with, and AirPods connecting later left it delivering silence (#560).
 var followingInputChanges = false
 var pendingRestart: DispatchWorkItem?
 
